@@ -131,6 +131,64 @@ const fmt = s => new Date(s).toLocaleString('pt-BR');
 const eventRows = l => l.map(e => [fmt(e.at), e.source, e.credential, h('span', { className: e.allowed ? 'ok' : 'no' }, e.allowed ? 'LIBERADO' : 'NEGADO'), e.description]);
 const eventCols = ['Data/hora', 'Origem', 'Tag', 'Situação', 'Veículo / morador'];
 
+// ---------- calendário ----------
+const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+// seletor de data próprio; onChange recebe 'aaaa-mm-dd' ou '' (todas as datas). Datas futuras ficam bloqueadas.
+function datePicker(onChange) {
+  let value = '', view = new Date();
+  const label = h('span', null), pop = h('div', { className: 'cal hidden', role: 'dialog', 'aria-label': 'Escolher data' });
+  const field = h('button', { type: 'button', className: 'date-field', 'aria-expanded': 'false', onclick: () => pop.classList.contains('hidden') ? open() : close() });
+  const root = h('div', { className: 'date' }, field, pop);
+  field.append(h('span', { className: 'cal-icon' }), label);
+  const outside = ev => { if (!root.contains(ev.target)) close(); };
+  const escape = ev => { if (ev.key === 'Escape') { close(); field.focus(); } };
+  function close() {
+    pop.classList.add('hidden'); field.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside);
+    document.removeEventListener('keydown', escape);
+  }
+  function open() {
+    view = value ? new Date(value + 'T00:00') : new Date();
+    draw(); pop.classList.remove('hidden'); field.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+  }
+  function update() {
+    label.textContent = value ? new Date(value + 'T00:00').toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'long', year: 'numeric' }) : 'Todas as datas';
+  }
+  const pick = v => { value = v; update(); close(); field.focus(); run(() => onChange(v))(); };
+  const button = (text, cls, title, onclick, disabled) => h('button', { type: 'button', className: cls, title, disabled, onclick }, text);
+  function draw() {
+    const y = view.getFullYear(), m = view.getMonth(), now = new Date(), today = iso(now);
+    const move = months => () => {
+      view = new Date(y, m + months, 1);
+      if (view > now) view = new Date(now.getFullYear(), now.getMonth(), 1);
+      draw();
+    };
+    const month = h('select', { 'aria-label': 'Mês', onchange: ev => { view = new Date(y, Number(ev.target.value), 1); draw(); } },
+      MONTHS.map((n, i) => h('option', { value: i, selected: i === m, disabled: y === now.getFullYear() && i > now.getMonth() }, n)));
+    const year = h('select', { 'aria-label': 'Ano', onchange: ev => { view = new Date(Number(ev.target.value), m, 1); if (view > now) view = new Date(); draw(); } },
+      Array.from({ length: 8 }, (_, i) => now.getFullYear() - i).map(n => h('option', { value: n, selected: n === y }, String(n))));
+    const first = new Date(y, m, 1).getDay();
+    const days = Array.from({ length: 42 }, (_, i) => {
+      const d = new Date(y, m, i - first + 1), v = iso(d);
+      const cls = 'day' + (d.getMonth() !== m ? ' other' : '') + (v === today ? ' today' : '') + (v === value ? ' on' : '');
+      return button(String(d.getDate()), cls, d.toLocaleDateString('pt-BR'), () => pick(v), v > today);
+    });
+    pop.replaceChildren(
+      h('div', { className: 'cal-head' }, button('‹', 'nav', 'Mês anterior', move(-1)), month, year,
+        button('›', 'nav', 'Próximo mês', move(1), y === now.getFullYear() && m === now.getMonth())),
+      h('div', { className: 'cal-grid' }, ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(d => h('b', null, d)), days),
+      h('div', { className: 'cal-foot' }, button('Todas as datas', '', '', () => pick('')),
+        button('Ontem', '', '', () => pick(iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)))),
+        button('Hoje', '', '', () => pick(today))));
+  }
+  update();
+  return root;
+}
+
 // ---------- portaria ----------
 async function pagePortaria(el, alive) {
   const load = async () => {
@@ -149,7 +207,7 @@ async function pagePortaria(el, alive) {
 async function pageEvents(el) {
   const list = h('div', null);
   const load = async date => list.replaceChildren(table(eventCols, eventRows(await api('GET', 'events?date=' + date))));
-  el.append(h('div', { className: 'bar' }, h('input', { type: 'date', onchange: run(ev => load(ev.target.value)) }), h('span', { className: 'muted' }, 'Mostra até 500 registros.')), list);
+  el.append(h('div', { className: 'bar' }, datePicker(load), h('span', { className: 'muted' }, 'Mostra até 500 registros.')), list);
   await load('');
 }
 

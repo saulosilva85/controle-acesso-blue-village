@@ -170,6 +170,16 @@ func TestSistema(t *testing.T) {
 		t.Fatalf("eventos: %s", ev)
 	}
 
+	// filtro do histórico por data
+	var today string
+	app.pool().QueryRow(ctx, "SELECT current_date::text").Scan(&today)
+	if !strings.Contains(string(req("GET", "/api/events?date="+today, nil, 200)), "Maria Teste") {
+		t.Fatal("filtro por data não retornou os eventos de hoje")
+	}
+	if string(req("GET", "/api/events?date=2000-01-01", nil, 200)) != "[]" {
+		t.Fatal("filtro por data deveria vir vazio")
+	}
+
 	// API de integração
 	r, _ := http.NewRequest("POST", srv.URL+"/api/integracao/acesso", strings.NewReader(`{"tag":"123456"}`))
 	r.Header.Set("Authorization", "Bearer "+app.config().IntegrationToken)
