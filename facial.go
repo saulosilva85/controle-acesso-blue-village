@@ -1,0 +1,425 @@
+package main
+
+// Drivers de leitores faciais. Para suportar um novo fabricante, implemente
+// FaceDriver e registre-o em driverFor.
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Device struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Host     string `json:"host"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Active   bool   `json:"active"`
+}
+
+type FaceDriver interface {
+	Test(ctx context.Context) error
+	// Upsert cria/atualiza a pessoa e sua foto (JPEG) no leitor.
+	Upsert(ctx context.Context, id int64, name string, photo []byte) error
+	// Remove apaga a pessoa; não deve falhar se ela já não existir.
+	Remove(ctx context.Context, id int64) error
+}
+
+var faceTypes = map[string]bool{"intelbras": true, "controlid": true, "hikvision": true}
+
+func driverFor(d Device) (FaceDriver, error) {
+	base := strings.TrimRight(d.Host, "/")
+	if !strings.Contains(base, "://") {
+		base = "http://" + base
+	}
+	c := &client{base: base, user: d.Username, pass: d.Password, http: &http.Client{Timeout: 8 * time.Second}}
+	switch d.Type {
+	case "intelbras":
+		return intelbras{c}, nil
+	case "controlid":
+		return &controlID{client: c}, nil
+	case "hikvision":
+		return hikvision{c}, nil
+	}
+	return nil, errors.New("tipo de equipamento sem integração direta")
+}
+
+// ---- HTTP com autenticação Digest ----
+
+type client struct {
+	base, user, pass string
+	http             *http.Client
+}
+
+var digestParam = regexp.MustCompile(`(\w+)=(?:"([^"]*)"|([^,\s]+))`)
+
+func md5hex(s string) string { h := md5.Sum([]byte(s)); return hex.EncodeToString(h[:]) }
+
+func (c *client) do(ctx context.Context, method, path, ctype string, body []byte) (int, []byte, error) {
+	send := func(auth string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		return c.http.Do(req)
+	}
+	res, err := send("")
+	if err != nil {
+		return 0, nil, fmt.Errorf("sem comunicação com o equipamento: %w", err)
+	}
+	if ch := res.Header.Get("WWW-Authenticate"); res.StatusCode == 401 && strings.HasPrefix(ch, "Digest ") {
+		res.Body.Close()
+		p := map[string]string{}
+		for _, m := range digestParam.FindAllStringSubmatch(ch, -1) {
+			p[m[1]] = m[2] + m[3]
+		}
+		u, _ := url.Parse(c.base + path)
+		uri := u.RequestURI()
+		cnonce, nc := randomHex(8), "00000001"
+		ha1, ha2 := md5hex(c.user+":"+p["realm"]+":"+c.pass), md5hex(method+":"+uri)
+		response := md5hex(ha1 + ":" + p["nonce"] + ":" + ha2)
+		auth := fmt.Sprintf(`Digest username="%s", realm="%s", nonce="%s", uri="%s"`, c.user, p["realm"], p["nonce"], uri)
+		if p["qop"] != "" {
+			response = md5hex(strings.Join([]string{ha1, p["nonce"], nc, cnonce, "auth", ha2}, ":"))
+			auth += fmt.Sprintf(`, qop=auth, nc=%s, cnonce="%s"`, nc, cnonce)
+		}
+		auth += fmt.Sprintf(`, response="%s"`, response)
+		if p["opaque"] != "" {
+			auth += fmt.Sprintf(`, opaque="%s"`, p["opaque"])
+		}
+		if res, err = send(auth); err != nil {
+			return 0, nil, err
+		}
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	return res.StatusCode, b, err
+}
+
+func (c *client) call(ctx context.Context, method, path, ctype string, body []byte) ([]byte, error) {
+	code, b, err := c.do(ctx, method, path, ctype, body)
+	if err != nil {
+		return nil, err
+	}
+	if code >= 300 {
+		return b, fmt.Errorf("equipamento respondeu %d: %.200s", code, strings.TrimSpace(string(b)))
+	}
+	return b, nil
+}
+
+func (c *client) json(ctx context.Context, method, path string, v any) ([]byte, error) {
+	b, _ := json.Marshal(v)
+	return c.call(ctx, method, path, "application/json", b)
+}
+
+// ---- Intelbras (linha Bio-T, API CGI) ----
+
+type intelbras struct{ c *client }
+
+func (d intelbras) Test(ctx context.Context) error {
+	_, err := d.c.call(ctx, "GET", "/cgi-bin/magicBox.cgi?action=getSystemInfo", "", nil)
+	return err
+}
+
+func (d intelbras) Remove(ctx context.Context, id int64) error {
+	uid := strconv.FormatInt(id, 10)
+	_, _ = d.c.call(ctx, "GET", "/cgi-bin/AccessFace.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
+	_, err := d.c.call(ctx, "GET", "/cgi-bin/AccessUser.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
+	return err
+}
+
+func (d intelbras) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
+	if err := d.Test(ctx); err != nil {
+		return err
+	}
+	_ = d.Remove(ctx, id) // pode não existir ainda
+	uid := strconv.FormatInt(id, 10)
+	user := map[string]any{"UserID": uid, "UserName": name, "UserType": 0, "Authority": 2, "Doors": []int{0}, "TimeSections": []int{255},
+		"ValidFrom": "2020-01-01 00:00:00", "ValidTo": "2037-12-31 23:59:59"}
+	if _, err := d.c.json(ctx, "POST", "/cgi-bin/AccessUser.cgi?action=insertMulti", map[string]any{"UserList": []any{user}}); err != nil {
+		return err
+	}
+	face := map[string]any{"UserID": uid, "PhotoData": []string{base64.StdEncoding.EncodeToString(photo)}}
+	_, err := d.c.json(ctx, "POST", "/cgi-bin/AccessFace.cgi?action=insertMulti", map[string]any{"FaceList": []any{face}})
+	return err
+}
+
+// ---- Control iD (Access API) ----
+
+type controlID struct {
+	*client
+	session string
+}
+
+func (d *controlID) Test(ctx context.Context) error {
+	b, err := d.json(ctx, "POST", "/login.fcgi", map[string]string{"login": d.user, "password": d.pass})
+	if err != nil {
+		return err
+	}
+	var out struct{ Session string }
+	if json.Unmarshal(b, &out) != nil || out.Session == "" {
+		return errors.New("login recusado pelo equipamento")
+	}
+	d.session = url.QueryEscape(out.Session)
+	return nil
+}
+
+func (d *controlID) destroy(ctx context.Context, id int64) error {
+	_, err := d.json(ctx, "POST", "/destroy_objects.fcgi?session="+d.session,
+		map[string]any{"object": "users", "where": map[string]any{"users": map[string]any{"id": id}}})
+	return err
+}
+
+func (d *controlID) Remove(ctx context.Context, id int64) error {
+	if err := d.Test(ctx); err != nil {
+		return err
+	}
+	return d.destroy(ctx, id)
+}
+
+func (d *controlID) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
+	if err := d.Remove(ctx, id); err != nil {
+		return err
+	}
+	create := func(object string, v map[string]any) error {
+		_, err := d.json(ctx, "POST", "/create_objects.fcgi?session="+d.session, map[string]any{"object": object, "values": []any{v}})
+		return err
+	}
+	if err := create("users", map[string]any{"id": id, "name": name, "registration": strconv.FormatInt(id, 10), "password": ""}); err != nil {
+		return err
+	}
+	if err := create("user_groups", map[string]any{"user_id": id, "group_id": 1}); err != nil {
+		return err
+	}
+	b, err := d.call(ctx, "POST", fmt.Sprintf("/user_set_image.fcgi?user_id=%d&timestamp=%d&match=0&session=%s", id, time.Now().Unix(), d.session), "application/octet-stream", photo)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Success *bool `json:"success"`
+	}
+	if json.Unmarshal(b, &out) == nil && out.Success != nil && !*out.Success {
+		return fmt.Errorf("foto recusada: %.200s", b)
+	}
+	return nil
+}
+
+// ---- Hikvision (ISAPI) ----
+
+type hikvision struct{ c *client }
+
+func (d hikvision) Test(ctx context.Context) error {
+	_, err := d.c.call(ctx, "GET", "/ISAPI/System/deviceInfo", "", nil)
+	return err
+}
+
+func (d hikvision) Remove(ctx context.Context, id int64) error {
+	_, err := d.c.json(ctx, "PUT", "/ISAPI/AccessControl/UserInfo/Delete?format=json",
+		map[string]any{"UserInfoDelCond": map[string]any{"EmployeeNoList": []any{map[string]string{"employeeNo": strconv.FormatInt(id, 10)}}}})
+	return err
+}
+
+func (d hikvision) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
+	uid := strconv.FormatInt(id, 10)
+	_, err := d.c.json(ctx, "PUT", "/ISAPI/AccessControl/UserInfo/SetUp?format=json", map[string]any{"UserInfo": map[string]any{
+		"employeeNo": uid, "name": name, "userType": "normal", "doorRight": "1",
+		"RightPlan": []any{map[string]any{"doorNo": 1, "planTemplateNo": "1"}},
+		"Valid":     map[string]any{"enable": true, "beginTime": "2020-01-01T00:00:00", "endTime": "2037-12-31T23:59:59"},
+	}})
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	m := multipart.NewWriter(&body)
+	meta, _ := json.Marshal(map[string]string{"faceLibType": "blackFD", "FDID": "1", "FPID": uid})
+	_ = m.WriteField("FaceDataRecord", string(meta))
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="img"; filename="face.jpg"`)
+	h.Set("Content-Type", "image/jpeg")
+	part, _ := m.CreatePart(h)
+	_, _ = part.Write(photo)
+	m.Close()
+	_, err = d.c.call(ctx, "PUT", "/ISAPI/Intelligent/FDLib/FDSetUp?format=json", m.FormDataContentType(), body.Bytes())
+	return err
+}
+
+// ---- sincronização ----
+
+func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
+	rows, err := a.pool().Query(ctx, "SELECT id,name,type,host,username,password,active FROM devices WHERE active ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &d.Active); err != nil {
+			return nil, err
+		}
+		if faceTypes[d.Type] {
+			out = append(out, d)
+		}
+	}
+	return out, rows.Err()
+}
+
+// syncOne envia ou remove um morador em um leitor e registra o resultado.
+func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
+	var name, photo string
+	var active bool
+	if err := a.pool().QueryRow(ctx, "SELECT name,photo,active FROM residents WHERE id=$1", id).Scan(&name, &photo, &active); err != nil {
+		return err
+	}
+	drv, err := driverFor(d)
+	if err != nil {
+		return err
+	}
+	enrolled := active && photo != ""
+	if enrolled {
+		var raw []byte
+		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
+			err = drv.Upsert(ctx, id, name, raw)
+		}
+	} else {
+		var had bool
+		_ = a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sync_status WHERE resident_id=$1 AND device_id=$2)", id, d.ID).Scan(&had)
+		if !had {
+			return nil
+		}
+		err = drv.Remove(ctx, id)
+	}
+	if err == nil && !enrolled {
+		_, err = a.pool().Exec(ctx, "DELETE FROM sync_status WHERE resident_id=$1 AND device_id=$2", id, d.ID)
+		return err
+	}
+	msg := "sincronizado"
+	if err != nil {
+		msg = err.Error()
+	}
+	if _, e := a.pool().Exec(ctx, `INSERT INTO sync_status(resident_id,device_id,ok,message) VALUES($1,$2,$3,$4)
+	  ON CONFLICT (resident_id,device_id) DO UPDATE SET ok=$3,message=$4,updated_at=now()`, id, d.ID, err == nil, msg); e != nil {
+		return e
+	}
+	return err
+}
+
+func (a *App) syncResident(ctx context.Context, id int64) []string {
+	devs, err := a.faceDevices(ctx)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	warnings := []string{}
+	for _, d := range devs {
+		if err := a.syncOne(ctx, d, id); err != nil {
+			warnings = append(warnings, d.Name+": "+err.Error())
+		}
+	}
+	return warnings
+}
+
+func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
+	// inclui leitores desativados: a pessoa pode continuar gravada neles
+	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=$1`, id)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var devs []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password); err == nil {
+			devs = append(devs, d)
+		}
+	}
+	rows.Close()
+	var failed []string
+	for _, d := range devs {
+		drv, err := driverFor(d)
+		if err == nil {
+			err = drv.Remove(ctx, id)
+		}
+		if err != nil {
+			failed = append(failed, d.Name+" ("+err.Error()+")")
+		}
+	}
+	return failed
+}
+
+// exportFaces gera fotos + planilha para importar em leitores sem integração direta.
+func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, _ User) error {
+	rows, err := a.pool().Query(r.Context(), "SELECT id,name,cpf,block,apartment,photo FROM residents WHERE active AND photo<>'' ORDER BY id")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var buf, sheet bytes.Buffer
+	z := zip.NewWriter(&buf)
+	sheet.WriteString("\ufeff")
+	cw := csv.NewWriter(&sheet)
+	cw.Comma = ';'
+	_ = cw.Write([]string{"id", "nome", "cpf", "bloco", "apartamento", "foto"})
+	safe := func(s string) string { // evita fórmulas ao abrir no Excel
+		if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+			return "'" + s
+		}
+		return s
+	}
+	for rows.Next() {
+		var id int64
+		var name, cpf, block, apt, photo string
+		if err := rows.Scan(&id, &name, &cpf, &block, &apt, &photo); err != nil {
+			return err
+		}
+		raw, err := base64.StdEncoding.DecodeString(photo)
+		if err != nil {
+			continue
+		}
+		file := fmt.Sprintf("fotos/%d.jpg", id)
+		f, err := z.Create(file)
+		if err != nil {
+			return err
+		}
+		_, _ = f.Write(raw)
+		_ = cw.Write([]string{strconv.FormatInt(id, 10), safe(name), safe(cpf), safe(block), safe(apt), file})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cw.Flush()
+	f, err := z.Create("moradores.csv")
+	if err != nil {
+		return err
+	}
+	_, _ = f.Write(sheet.Bytes())
+	if err := z.Close(); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="faces-bluevillage.zip"`)
+	_, err = w.Write(buf.Bytes())
+	return err
+}

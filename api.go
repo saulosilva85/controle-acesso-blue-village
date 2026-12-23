@@ -1,0 +1,361 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// queryJSON devolve o resultado de um SELECT como lista JSON.
+func (a *App) queryJSON(w http.ResponseWriter, ctx context.Context, sql string, args ...any) error {
+	var out []byte
+	if err := a.pool().QueryRow(ctx, "SELECT coalesce(json_agg(t),'[]') FROM ("+sql+") t", args...).Scan(&out); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, err := w.Write(out)
+	return err
+}
+
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id
+}
+
+var (
+	nonDigit = regexp.MustCompile(`\D`)
+	nonAlnum = regexp.MustCompile(`[^A-Z0-9]`)
+	plateRe  = regexp.MustCompile(`^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$`) // antiga e Mercosul
+)
+
+func normPlate(s string) string { return nonAlnum.ReplaceAllString(strings.ToUpper(s), "") }
+
+// normTag remove separadores e zeros à esquerda, para o número digitado bater com o lido.
+func normTag(s string) string {
+	t := nonAlnum.ReplaceAllString(strings.ToUpper(s), "")
+	if z := strings.TrimLeft(t, "0"); z != "" {
+		return z
+	}
+	return t
+}
+
+// ---- funcionários ----
+
+type Employee struct {
+	Name     string `json:"name"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+	CPF      string `json:"cpf"`
+	Phone    string `json:"phone"`
+	Active   bool   `json:"active"`
+}
+
+func (a *App) listEmployees(w http.ResponseWriter, r *http.Request, _ User) error {
+	return a.queryJSON(w, r.Context(), "SELECT id,name,username,role,cpf,phone,active FROM employees ORDER BY name")
+}
+
+func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error {
+	var e Employee
+	if err := decode(r, &e); err != nil {
+		return err
+	}
+	e.Name, e.Username = strings.TrimSpace(e.Name), strings.ToLower(strings.TrimSpace(e.Username))
+	id := pathID(r)
+	if e.Name == "" || e.Username == "" {
+		return bad("Informe nome e usuário.")
+	}
+	if e.Role != "admin" && e.Role != "supervisor" && e.Role != "porteiro" {
+		return bad("Perfil inválido.")
+	}
+	if (id == 0 || e.Password != "") && (len(e.Password) < 6 || len(e.Password) > 72) {
+		return bad("A senha deve ter de 6 a 72 caracteres.")
+	}
+	if u.Role == "supervisor" {
+		// Supervisor gerencia apenas porteiros.
+		if e.Role != "porteiro" {
+			return httpError{403, "Supervisor só pode cadastrar porteiros."}
+		}
+		if id != 0 {
+			var role string
+			if err := a.pool().QueryRow(r.Context(), "SELECT role FROM employees WHERE id=$1", id).Scan(&role); err != nil || role != "porteiro" {
+				return httpError{403, "Supervisor só pode alterar porteiros."}
+			}
+		}
+	}
+	if id == u.ID && (!e.Active || e.Role != u.Role) {
+		return bad("Você não pode desativar ou mudar o perfil do próprio usuário.")
+	}
+	hash := ""
+	if e.Password != "" {
+		h, err := bcrypt.GenerateFromPassword([]byte(e.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return err
+		}
+		hash = string(h)
+	}
+	var err error
+	if id == 0 {
+		_, err = a.pool().Exec(r.Context(), "INSERT INTO employees(name,username,password_hash,role,cpf,phone,active) VALUES($1,$2,$3,$4,$5,$6,$7)",
+			e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active)
+	} else {
+		_, err = a.pool().Exec(r.Context(), "UPDATE employees SET name=$2,username=$3,password_hash=coalesce(nullif($4,''),password_hash),role=$5,cpf=$6,phone=$7,active=$8 WHERE id=$1",
+			id, e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active)
+	}
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u User) error {
+	var in struct{ Current, New string }
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	var hash string
+	if err := a.pool().QueryRow(r.Context(), "SELECT password_hash FROM employees WHERE id=$1", u.ID).Scan(&hash); err != nil {
+		return err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
+		return bad("Senha atual incorreta.")
+	}
+	if len(in.New) < 6 || len(in.New) > 72 {
+		return bad("A nova senha deve ter de 6 a 72 caracteres.")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(in.New), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	if _, err = a.pool().Exec(r.Context(), "UPDATE employees SET password_hash=$2 WHERE id=$1", u.ID, string(h)); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+// ---- moradores ----
+
+type Resident struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	CPF       string `json:"cpf"`
+	RG        string `json:"rg"`
+	Phone     string `json:"phone"`
+	Email     string `json:"email"`
+	Block     string `json:"block"`
+	Apartment string `json:"apartment"`
+	Kind      string `json:"kind"`
+	Notes     string `json:"notes"`
+	Photo     string `json:"photo"` // JPEG em base64
+	Consent   bool   `json:"consent"`
+	Active    bool   `json:"active"`
+}
+
+func (a *App) listResidents(w http.ResponseWriter, r *http.Request, _ User) error {
+	return a.queryJSON(w, r.Context(), `SELECT r.id,r.name,r.cpf,r.rg,r.phone,r.email,r.block,r.apartment,r.kind,r.notes,r.consent,r.active,
+	  r.photo<>'' AS has_photo,
+	  (SELECT count(*) FROM vehicles v WHERE v.resident_id=r.id) AS vehicles,
+	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=r.id AND NOT s.ok) AS sync_error,
+	  (SELECT count(*) FROM sync_status s WHERE s.resident_id=r.id AND s.ok) AS synced
+	  FROM residents r
+	  WHERE $1='' OR r.name ILIKE '%'||$1||'%' OR r.cpf ILIKE '%'||$1||'%' OR r.apartment ILIKE $1 OR r.block ILIKE $1
+	  ORDER BY r.name LIMIT 1000`, strings.TrimSpace(r.URL.Query().Get("q")))
+}
+
+func (a *App) residentPhoto(w http.ResponseWriter, r *http.Request, _ User) error {
+	var p string
+	if err := a.pool().QueryRow(r.Context(), "SELECT photo FROM residents WHERE id=$1", pathID(r)).Scan(&p); err != nil {
+		return httpError{404, "Sem foto."}
+	}
+	writeJSON(w, 200, map[string]string{"photo": p})
+	return nil
+}
+
+func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error {
+	var m Resident
+	if err := decode(r, &m); err != nil {
+		return err
+	}
+	m.Name, m.Apartment, m.Block = strings.TrimSpace(m.Name), strings.TrimSpace(m.Apartment), strings.TrimSpace(m.Block)
+	m.CPF = nonDigit.ReplaceAllString(m.CPF, "")
+	if m.Name == "" || m.Apartment == "" {
+		return bad("Informe o nome e o apartamento/casa.")
+	}
+	if m.CPF != "" && len(m.CPF) != 11 {
+		return bad("O CPF deve ter 11 números.")
+	}
+	id := pathID(r)
+	keepPhoto := m.Photo == "keep"
+	if keepPhoto {
+		m.Photo = ""
+	}
+	if m.Photo != "" {
+		raw, err := base64.StdEncoding.DecodeString(m.Photo)
+		if err != nil || http.DetectContentType(raw) != "image/jpeg" || len(raw) > 100*1024 {
+			return bad("A foto deve ser um JPEG de até 100 KB.")
+		}
+	}
+	if (m.Photo != "" || keepPhoto) && !m.Consent {
+		return bad("Para guardar a foto facial é preciso registrar o consentimento do morador (LGPD).")
+	}
+	args := []any{m.Name, m.CPF, m.RG, m.Phone, m.Email, m.Block, m.Apartment, m.Kind, m.Notes, m.Consent, m.Active, m.Photo}
+	var err error
+	if id == 0 {
+		err = a.pool().QueryRow(r.Context(), `INSERT INTO residents(name,cpf,rg,phone,email,block,apartment,kind,notes,consent,active,photo)
+		  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, args...).Scan(&id)
+	} else {
+		photo := "$12"
+		if keepPhoto {
+			photo = "CASE WHEN $12='' THEN photo ELSE $12 END"
+		}
+		err = a.pool().QueryRow(r.Context(), `UPDATE residents SET name=$1,cpf=$2,rg=$3,phone=$4,email=$5,block=$6,apartment=$7,kind=$8,notes=$9,consent=$10,active=$11,photo=`+photo+`
+		  WHERE id=$13 RETURNING id`, append(args, id)...).Scan(&id)
+	}
+	if err == pgx.ErrNoRows {
+		return httpError{404, "Morador não encontrado."}
+	}
+	if err != nil {
+		return err
+	}
+	warnings := a.syncResident(r.Context(), id)
+	writeJSON(w, 200, map[string]any{"id": id, "warnings": warnings})
+	return nil
+}
+
+func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, _ User) error {
+	id := pathID(r)
+	// Só apaga depois de remover o acesso em todos os leitores faciais.
+	if failed := a.removeFromDevices(r.Context(), id); len(failed) > 0 {
+		_, _ = a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id)
+		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível removê-lo de: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o leitor estiver acessível."}
+	}
+	if _, err := a.pool().Exec(r.Context(), "DELETE FROM residents WHERE id=$1", id); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+// ---- veículos ----
+
+type Vehicle struct {
+	ResidentID int64  `json:"resident_id"`
+	Plate      string `json:"plate"`
+	Model      string `json:"model"`
+	Color      string `json:"color"`
+	Tag        string `json:"tag"`
+	Active     bool   `json:"active"`
+}
+
+func (a *App) listVehicles(w http.ResponseWriter, r *http.Request, _ User) error {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	return a.queryJSON(w, r.Context(), `SELECT v.id,v.resident_id,v.plate,v.model,v.color,v.tag,v.active,r.name AS resident,r.block,r.apartment
+	  FROM vehicles v JOIN residents r ON r.id=v.resident_id
+	  WHERE $1='' OR v.plate ILIKE '%'||$2||'%' AND $2<>'' OR v.tag ILIKE '%'||$2||'%' AND $2<>'' OR v.model ILIKE '%'||$1||'%' OR r.name ILIKE '%'||$1||'%'
+	  ORDER BY v.plate LIMIT 1000`, q, normPlate(q))
+}
+
+func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
+	var v Vehicle
+	if err := decode(r, &v); err != nil {
+		return err
+	}
+	v.Plate, v.Tag, v.Model = normPlate(v.Plate), normTag(v.Tag), strings.TrimSpace(v.Model)
+	switch {
+	case v.ResidentID == 0:
+		return bad("Selecione o morador.")
+	case !plateRe.MatchString(v.Plate):
+		return bad("Placa inválida. Use ABC1234 ou ABC1D23.")
+	case v.Model == "":
+		return bad("Informe o modelo do carro.")
+	case v.Tag == "":
+		return bad("Informe o número da tag.")
+	}
+	var err error
+	if id := pathID(r); id == 0 {
+		_, err = a.pool().Exec(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active) VALUES($1,$2,$3,$4,$5,$6)",
+			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active)
+	} else {
+		_, err = a.pool().Exec(r.Context(), "UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7 WHERE id=$1",
+			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active)
+	}
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
+	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", pathID(r)); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+// ---- acessos ----
+
+func (a *App) listEvents(w http.ResponseWriter, r *http.Request, _ User) error {
+	day := r.URL.Query().Get("date")
+	if day != "" {
+		if _, err := time.Parse("2006-01-02", day); err != nil {
+			return bad("Data inválida.")
+		}
+	}
+	return a.queryJSON(w, r.Context(), `SELECT id,at,source,credential,allowed,description FROM events
+	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT 500`, day)
+}
+
+func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
+	var res, veh, today, denied int
+	err := a.pool().QueryRow(r.Context(), `SELECT (SELECT count(*) FROM residents WHERE active),(SELECT count(*) FROM vehicles WHERE active),
+	  (SELECT count(*) FROM events WHERE at>=current_date),(SELECT count(*) FROM events WHERE at>=current_date AND NOT allowed)`).Scan(&res, &veh, &today, &denied)
+	if err != nil {
+		return err
+	}
+	a.smu.Lock()
+	unknown := append([]UnknownRead{}, a.unknown...)
+	a.smu.Unlock()
+	writeJSON(w, 200, map[string]any{"residents": res, "vehicles": veh, "today": today, "denied": denied, "unknown": unknown})
+	return nil
+}
+
+func (a *App) registerAPI(mux *http.ServeMux) {
+	const adm, sup = "admin", "supervisor"
+	mux.HandleFunc("GET /api/me", a.auth(func(w http.ResponseWriter, _ *http.Request, u User) error { writeJSON(w, 200, u); return nil }))
+	mux.HandleFunc("POST /api/password", a.auth(a.changePassword))
+	mux.HandleFunc("GET /api/summary", a.auth(a.summary))
+	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, adm, sup))
+	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, adm, sup))
+	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, adm, sup))
+	mux.HandleFunc("GET /api/residents", a.auth(a.listResidents))
+	mux.HandleFunc("GET /api/residents/{id}/photo", a.auth(a.residentPhoto))
+	mux.HandleFunc("POST /api/residents", a.auth(a.saveResident))
+	mux.HandleFunc("PUT /api/residents/{id}", a.auth(a.saveResident))
+	mux.HandleFunc("DELETE /api/residents/{id}", a.auth(a.deleteResident, adm, sup))
+	mux.HandleFunc("GET /api/vehicles", a.auth(a.listVehicles))
+	mux.HandleFunc("POST /api/vehicles", a.auth(a.saveVehicle))
+	mux.HandleFunc("PUT /api/vehicles/{id}", a.auth(a.saveVehicle))
+	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle))
+	mux.HandleFunc("GET /api/events", a.auth(a.listEvents))
+	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm, sup))
+	mux.HandleFunc("POST /api/devices", a.auth(a.saveDevice, adm))
+	mux.HandleFunc("PUT /api/devices/{id}", a.auth(a.saveDevice, adm))
+	mux.HandleFunc("DELETE /api/devices/{id}", a.auth(a.deleteDevice, adm))
+	mux.HandleFunc("POST /api/devices/{id}/test", a.auth(a.testDevice, adm, sup))
+	mux.HandleFunc("POST /api/devices/{id}/sync", a.auth(a.syncDevice, adm, sup))
+	mux.HandleFunc("GET /api/integration", a.auth(a.integrationInfo, adm))
+	mux.HandleFunc("GET /api/export/faces", a.auth(a.exportFaces, adm, sup))
+	mux.HandleFunc("GET /api/backup", a.auth(a.downloadBackup, adm, sup))
+	mux.HandleFunc("POST /api/backup/restore", a.auth(a.restoreBackup, adm))
+}

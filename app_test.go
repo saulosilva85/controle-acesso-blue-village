@@ -1,0 +1,183 @@
+package main
+
+// Teste de ponta a ponta. Requer PostgreSQL:
+//   BV_TEST_PG="localhost 5432 postgres senha" go test ./...
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestNormalizacao(t *testing.T) {
+	if normTag(" 000123-ab ") != "123AB" || normPlate("abc-1d23") != "ABC1D23" || !plateRe.MatchString("ABC1234") {
+		t.Fatal("normalização incorreta")
+	}
+	if parseTagLine("\x02 0012345\x03") != "12345" || parseTagLine("lixo!!") != "" {
+		t.Fatal("leitura de antena incorreta")
+	}
+}
+
+func TestSistema(t *testing.T) {
+	pg := strings.Fields(os.Getenv("BV_TEST_PG"))
+	if len(pg) != 4 {
+		t.Skip("defina BV_TEST_PG")
+	}
+	t.Setenv("BV_DATA", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg, _ := loadConfig()
+	app := newApp(ctx, cfg)
+	srv := httptest.NewServer(app.routes())
+	defer srv.Close()
+
+	// leitor facial simulado (confere as chamadas, não substitui teste no equipamento real)
+	var mu sync.Mutex
+	var calls []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Digest realm="x", nonce="n", qop="auth"`)
+			w.WriteHeader(401)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, r.URL.Path+"?"+r.URL.Query().Get("action"))
+		mu.Unlock()
+		io.WriteString(w, `{"session":"s","success":true}`)
+	}))
+	defer fake.Close()
+
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar}
+	req := func(method, path string, body any, want int) []byte {
+		t.Helper()
+		var b []byte
+		if raw, ok := body.([]byte); ok {
+			b = raw
+		} else if body != nil {
+			b, _ = json.Marshal(body)
+		}
+		r, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(b))
+		r.Header.Set("X-BV", "1")
+		res, err := cli.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out, _ := io.ReadAll(res.Body)
+		if res.StatusCode != want {
+			t.Fatalf("%s %s: %d (esperado %d) %s", method, path, res.StatusCode, want, out)
+		}
+		return out
+	}
+
+	db := "bv_test_" + randomHex(4)
+	req("POST", "/api/setup", map[string]string{"host": pg[0], "port": pg[1], "user": pg[2], "password": pg[3], "database": db}, 200)
+	defer app.pool().Close()
+	req("GET", "/api/residents", nil, 401)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "errada"}, 401)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	if !strings.Contains(string(req("GET", "/api/me", nil, 200)), `"default_password":true`) {
+		t.Fatal("deveria avisar sobre a senha padrão")
+	}
+
+	for _, typ := range []string{"intelbras", "controlid", "hikvision"} {
+		req("POST", "/api/devices", map[string]any{"name": typ, "type": typ, "host": fake.URL, "username": "a", "password": "b", "active": true}, 200)
+	}
+	var img bytes.Buffer
+	jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 40, 40)), nil)
+	resident := map[string]any{"name": "Maria Teste", "apartment": "101", "block": "A", "kind": "proprietario", "active": true, "consent": false,
+		"photo": base64.StdEncoding.EncodeToString(img.Bytes())}
+	req("POST", "/api/residents", resident, 400) // sem consentimento
+	resident["consent"] = true
+	out := req("POST", "/api/residents", resident, 200)
+	if !strings.Contains(string(out), `"warnings":[]`) {
+		t.Fatalf("sincronização: %s", out)
+	}
+	all := strings.Join(calls, " ")
+	for _, want := range []string{"AccessFace.cgi?insertMulti", "user_set_image.fcgi", "FDSetUp"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("faltou chamada %s: %s", want, all)
+		}
+	}
+	resident["photo"] = "keep"
+	req("PUT", "/api/residents/1", resident, 200)
+	if !strings.Contains(string(req("GET", "/api/residents/1/photo", nil, 200)), "/9j/") {
+		t.Fatal("a foto deveria ser mantida")
+	}
+
+	vehicle := map[string]any{"resident_id": 1, "plate": "abc-1d23", "model": "Onix", "tag": "000123456", "active": true}
+	req("POST", "/api/vehicles", vehicle, 200)
+	req("POST", "/api/vehicles", vehicle, 409)
+
+	// antena TCP simulada
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			io.WriteString(c, "0000123456\r\n99999\r\n")
+			time.Sleep(time.Second)
+			c.Close()
+		}
+	}()
+	actx, stop := context.WithTimeout(ctx, 2*time.Second)
+	go app.antennaLoop(actx, "Entrada", ln.Addr().String())
+	time.Sleep(1500 * time.Millisecond)
+	stop()
+	ev := string(req("GET", "/api/events", nil, 200))
+	if !strings.Contains(ev, "Maria Teste") || !strings.Contains(ev, "Tag não cadastrada") {
+		t.Fatalf("eventos: %s", ev)
+	}
+
+	// API de integração
+	r, _ := http.NewRequest("POST", srv.URL+"/api/integracao/acesso", strings.NewReader(`{"tag":"123456"}`))
+	r.Header.Set("Authorization", "Bearer "+app.config().IntegrationToken)
+	res, _ := http.DefaultClient.Do(r)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), `"liberado":true`) {
+		t.Fatalf("integração: %s", body)
+	}
+
+	// backup, alteração e restauração
+	backup := req("GET", "/api/backup", nil, 200)
+	if _, err := zip.NewReader(bytes.NewReader(backup), int64(len(backup))); err != nil {
+		t.Fatal(err)
+	}
+	req("DELETE", "/api/residents/1", nil, 200)
+	if string(req("GET", "/api/vehicles", nil, 200)) != "[]" {
+		t.Fatal("veículo deveria ter sido excluído junto")
+	}
+	req("POST", "/api/backup/restore", []byte("nao e zip"), 400)
+	req("POST", "/api/backup/restore", backup, 200)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	if !strings.Contains(string(req("GET", "/api/vehicles", nil, 200)), "ABC1D23") {
+		t.Fatal("restauração não recuperou o veículo")
+	}
+	req("POST", "/api/vehicles", map[string]any{"resident_id": 1, "plate": "XYZ1234", "model": "Gol", "tag": "55", "active": true}, 200)
+
+	// perfis
+	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
+	req("POST", "/api/login", map[string]string{"username": "porteiro", "password": "segredo1"}, 200)
+	req("GET", "/api/employees", nil, 403)
+	req("GET", "/api/backup", nil, 403)
+	req("GET", "/api/residents", nil, 200)
+}

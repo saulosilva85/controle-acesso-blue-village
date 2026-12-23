@@ -1,0 +1,338 @@
+'use strict';
+const $root = document.getElementById('root');
+let me = null, page = 'portaria', timer = null, stream = null;
+
+// cria elementos sem usar innerHTML (evita injeção de código)
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e) e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  return e;
+}
+let toastTimer;
+function toast(msg, err) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'show' + (err ? ' err' : '');
+  // dentro de um <dialog> modal o aviso precisa estar no próprio diálogo para aparecer
+  (document.querySelector('dialog[open]') || document.body).append(t);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = '', err ? 8000 : 3500);
+}
+async function api(method, url, body, raw) {
+  const r = await fetch('/api/' + url, {
+    method, headers: { 'X-BV': '1' },
+    body: raw ? body : body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 401 && url !== 'login') { me = null; showLogin(); }
+    throw new Error(data.error || 'Erro ' + r.status);
+  }
+  return data;
+}
+const run = fn => async ev => {
+  if (ev) ev.preventDefault();
+  const b = ev && (ev.submitter || ev.currentTarget);
+  if (b && b.tagName === 'BUTTON') b.disabled = true;
+  try { await fn(ev); } catch (e) { toast(e.message, true); }
+  if (b && b.tagName === 'BUTTON') b.disabled = false;
+};
+const field = (label, name, value, props) => h('div', null, h('label', null, label), h('input', { name, value: value ?? '', ...props }));
+const select = (label, name, value, options) => h('div', null, h('label', null, label),
+  h('select', { name }, options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))));
+const check = (label, name, checked) => h('label', null, h('input', { type: 'checkbox', name, checked }), label);
+const btn = (text, onclick, cls) => h('button', { type: 'button', className: 'btn ' + (cls || ''), onclick: run(onclick) }, text);
+const formData = f => {
+  const o = Object.fromEntries(new FormData(f));
+  f.querySelectorAll('input[type=checkbox]').forEach(c => o[c.name] = c.checked);
+  return o;
+};
+const table = (cols, rows) => h('div', { className: 'card' }, rows.length
+  ? h('table', null, h('tr', null, cols.map(c => h('th', null, c))), rows.map(r => h('tr', null, r.map(c => h('td', null, c)))))
+  : h('span', { className: 'muted' }, 'Nenhum registro.'));
+const stopCamera = () => { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+
+function modal(title, content, onsave) {
+  const d = h('dialog', null);
+  const close = () => d.close();
+  d.append(h('h1', null, title), h('form', { onsubmit: run(async ev => { await onsave(formData(ev.target)); close(); }) },
+    content, h('p', null, h('button', { className: 'btn' }, 'Salvar'), h('button', { type: 'button', className: 'btn alt', onclick: close }, 'Cancelar'))));
+  d.addEventListener('close', () => { stopCamera(); document.body.append(document.getElementById('toast')); d.remove(); });
+  document.body.append(d);
+  d.showModal();
+}
+
+// ---------- telas de entrada ----------
+function box(title, fields, label, submit) {
+  clearInterval(timer);
+  $root.replaceChildren(h('div', { className: 'center' }, h('form', { className: 'box', onsubmit: run(async ev => submit(formData(ev.target))) },
+    h('img', { src: 'logo.png', alt: 'Blue Village Residence' }), h('h1', null, title), fields,
+    label && h('p', null, h('button', { className: 'btn' }, label)))));
+}
+function showLogin() {
+  document.querySelectorAll('dialog').forEach(d => d.close());
+  box('Controle de Acesso', [field('Usuário', 'username', '', { required: true, autofocus: true }), field('Senha', 'password', '', { type: 'password', required: true })],
+    'Entrar', async f => { await api('POST', 'login', f); await start(); });
+}
+function showSetup() {
+  box('Configurar banco de dados', [
+    field('Servidor PostgreSQL', 'host', 'localhost'), field('Porta', 'port', '5432'),
+    field('Usuário do PostgreSQL', 'user', 'postgres'), field('Senha do PostgreSQL', 'password', '', { type: 'password' }),
+    field('Nome do banco', 'database', 'bluevillage')],
+    'Conectar e criar banco', async f => { await api('POST', 'setup', f); toast('Banco configurado. Entre com o usuário admin.'); showLogin(); });
+}
+async function start() {
+  const s = await api('GET', 'status');
+  if (!s.configured) {
+    if (s.local && !s.has_config) return showSetup();
+    return box('Sistema indisponível', h('p', null, s.has_config
+      ? 'Sem conexão com o banco de dados. Verifique se o serviço do PostgreSQL está iniciado e recarregue a página.'
+      : 'Faça a configuração inicial no próprio servidor, em http://localhost:8080.'));
+  }
+  try { me = await api('GET', 'me'); } catch { return showLogin(); }
+  render();
+}
+
+// ---------- layout ----------
+const pages = {
+  portaria: ['Portaria', pagePortaria], moradores: ['Moradores', pageResidents], veiculos: ['Veículos', pageVehicles],
+  acessos: ['Histórico de acessos', pageEvents], funcionarios: ['Funcionários', pageEmployees, ['admin', 'supervisor']],
+  equipamentos: ['Equipamentos', pageDevices, ['admin', 'supervisor']], backup: ['Backup', pageBackup, ['admin', 'supervisor']],
+};
+let seq = 0;
+async function render() {
+  clearInterval(timer);
+  const current = ++seq;
+  const allowed = Object.entries(pages).filter(([, p]) => !p[2] || p[2].includes(me.role));
+  if (!allowed.some(([k]) => k === page)) page = 'portaria';
+  const main = h('main', null, h('h1', null, pages[page][0]));
+  if (me.default_password) main.prepend(h('div', { className: 'warn' }, 'O usuário admin ainda usa a senha padrão. ', btn('Alterar agora', passwordModal)));
+  $root.replaceChildren(h('div', { className: 'layout' },
+    h('nav', null, h('img', { src: 'logo.png', alt: 'Blue Village Residence' }),
+      allowed.map(([k, p]) => h('button', { className: k === page ? 'on' : '', onclick: () => { page = k; render(); } }, p[0])),
+      h('div', { className: 'who' }, h('div', null, me.name + ' (' + me.role + ')'),
+        btn('Senha', passwordModal, 'alt'), btn('Sair', async () => { await api('POST', 'logout'); me = null; showLogin(); }, 'alt'))),
+    main));
+  const body = h('div', null);
+  main.append(body);
+  try { await pages[page][1](body, () => current === seq); } catch (e) { toast(e.message, true); }
+}
+function passwordModal() {
+  modal('Alterar minha senha', [field('Senha atual', 'current', '', { type: 'password', required: true }), field('Nova senha', 'new', '', { type: 'password', required: true, minLength: 6 })],
+    async f => { await api('POST', 'password', f); me = await api('GET', 'me'); toast('Senha alterada.'); setTimeout(render, 0); });
+}
+
+const fmt = s => new Date(s).toLocaleString('pt-BR');
+const eventRows = l => l.map(e => [fmt(e.at), e.source, e.credential, h('span', { className: e.allowed ? 'ok' : 'no' }, e.allowed ? 'LIBERADO' : 'NEGADO'), e.description]);
+const eventCols = ['Data/hora', 'Origem', 'Tag', 'Situação', 'Veículo / morador'];
+
+// ---------- portaria ----------
+async function pagePortaria(el, alive) {
+  const load = async () => {
+    const [s, ev] = await Promise.all([api('GET', 'summary'), api('GET', 'events')]);
+    if (!alive()) return;
+    el.replaceChildren(
+      h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied]]
+        .map(([t, v]) => h('div', { className: 'card' }, t, h('b', null, String(v))))),
+      s.unknown.length ? h('div', { className: 'warn' }, h('b', null, 'Tags lidas sem cadastro: '),
+        s.unknown.map(u => btn(u.tag + ' (' + u.source + ')', () => vehicleModal({ tag: u.tag }), 'alt'))) : '',
+      h('h2', null, 'Últimas leituras das antenas'), table(eventCols, eventRows(ev.slice(0, 20))));
+  };
+  await load();
+  if (alive()) timer = setInterval(() => load().catch(() => {}), 3000);
+}
+async function pageEvents(el) {
+  const list = h('div', null);
+  const load = async date => list.replaceChildren(table(eventCols, eventRows(await api('GET', 'events?date=' + date))));
+  el.append(h('div', { className: 'bar' }, h('input', { type: 'date', onchange: run(ev => load(ev.target.value)) }), h('span', { className: 'muted' }, 'Mostra até 500 registros.')), list);
+  await load('');
+}
+
+function searchList(el, placeholder, newLabel, onNew, load) {
+  const list = h('div', null);
+  let t, n = 0;
+  const refresh = async q => {
+    const mine = ++n, content = await load(q);
+    if (mine === n) list.replaceChildren(content);
+  };
+  const input = h('input', { placeholder, oninput: () => { clearTimeout(t); t = setTimeout(() => refresh(input.value).catch(e => toast(e.message, true)), 250); } });
+  el.append(h('div', { className: 'bar' }, input, btn(newLabel, onNew)), list);
+  return refresh('');
+}
+
+// ---------- moradores ----------
+async function pageResidents(el) {
+  await searchList(el, 'Buscar por nome, CPF, bloco ou apartamento', 'Novo morador', () => residentModal({}), async q => {
+    const l = await api('GET', 'residents?q=' + encodeURIComponent(q));
+    return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Facial', 'Situação', ''], l.map(r => [
+      r.name, r.block, r.apartment, r.phone, String(r.vehicles),
+      !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('span', { className: 'no', title: r.sync_error }, 'erro no leitor') :
+        h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
+      r.active ? 'Ativo' : h('span', { className: 'no' }, 'Inativo'),
+      h('div', null, btn('Editar', () => residentModal(r), 'alt'), btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
+        me.role !== 'porteiro' && btn('Excluir', async () => {
+          if (!confirm('Excluir ' + r.name + ' e os veículos vinculados?')) return;
+          try { await api('DELETE', 'residents/' + r.id); toast('Morador excluído.'); } finally { render(); }
+        }, 'danger'))]));
+  });
+}
+
+// reduz a imagem para no máximo 600 px e 95 KB (limite comum dos leitores faciais)
+function toJPEG(source, width, height) {
+  const scale = Math.min(1, 600 / Math.max(width, height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(width * scale); c.height = Math.round(height * scale);
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  let q = 0.92, url = c.toDataURL('image/jpeg', q);
+  while (url.length > 126000 && q > 0.3) url = c.toDataURL('image/jpeg', q -= 0.08);
+  return url.split(',')[1];
+}
+
+async function residentModal(r) {
+  let photo = r.has_photo ? 'keep' : '';
+  const img = h('img', { className: 'photo', alt: 'Foto facial' });
+  const show = b64 => b64 ? img.src = 'data:image/jpeg;base64,' + b64 : img.removeAttribute('src');
+  if (r.has_photo) show((await api('GET', 'residents/' + r.id + '/photo')).photo);
+  const video = h('video', { className: 'hidden', autoplay: true, muted: true, playsInline: true });
+  const snap = btn('Capturar', () => {
+    if (!video.videoWidth) return;
+    photo = toJPEG(video, video.videoWidth, video.videoHeight); show(photo);
+    stopCamera(); video.classList.add('hidden'); snap.classList.add('hidden');
+  }, 'hidden');
+  const camera = btn('Usar webcam', async () => {
+    if (!navigator.mediaDevices) throw new Error('A webcam só funciona abrindo o sistema em http://localhost:8080. Neste computador, envie um arquivo.');
+    stopCamera();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    video.srcObject = stream; video.classList.remove('hidden'); snap.classList.remove('hidden');
+  }, 'alt');
+  const file = h('input', { type: 'file', accept: 'image/*', onchange: run(async ev => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const bmp = await createImageBitmap(f);
+    photo = toJPEG(bmp, bmp.width, bmp.height); show(photo);
+  }) });
+  modal(r.id ? 'Editar morador' : 'Novo morador', [
+    h('div', { className: 'grid' },
+      field('Nome completo', 'name', r.name, { required: true }), field('CPF', 'cpf', r.cpf), field('RG', 'rg', r.rg),
+      field('Telefone', 'phone', r.phone), field('E-mail', 'email', r.email, { type: 'email' }), field('Bloco/Quadra', 'block', r.block),
+      field('Apartamento/Casa', 'apartment', r.apartment, { required: true }),
+      select('Vínculo', 'kind', r.kind, [['proprietario', 'Proprietário'], ['inquilino', 'Inquilino'], ['dependente', 'Dependente']])),
+    field('Observações', 'notes', r.notes),
+    h('h2', null, 'Reconhecimento facial'), img, h('div', null, camera, snap,
+      btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file,
+    check('O morador (ou responsável) autorizou o uso da foto facial para controle de acesso (LGPD)', 'consent', r.consent),
+    check('Cadastro ativo (desmarque para bloquear o acesso)', 'active', r.id ? r.active : true),
+  ], async f => {
+    const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, photo });
+    if (res.warnings.length) toast('Salvo, mas houve falha no leitor facial: ' + res.warnings.join('; '), true);
+    else toast('Morador salvo.');
+    setTimeout(render, 0);
+  });
+}
+
+// ---------- veículos ----------
+async function pageVehicles(el) {
+  await searchList(el, 'Buscar por placa, tag, modelo ou morador', 'Novo veículo', () => vehicleModal({}), async q => {
+    const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
+    return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
+      v.plate, v.model, v.color, v.tag, v.resident, v.block + ' / ' + v.apartment,
+      v.active ? 'Ativo' : h('span', { className: 'no' }, 'Bloqueado'),
+      h('div', null, btn('Editar', () => vehicleModal(v), 'alt'), btn('Excluir', async () => {
+        if (!confirm('Excluir o veículo ' + v.plate + '?')) return;
+        await api('DELETE', 'vehicles/' + v.id); render();
+      }, 'danger'))]));
+  });
+}
+async function vehicleModal(v) {
+  const residents = await api('GET', 'residents');
+  const sel = select('Morador', 'resident_id', v.resident_id, [['', 'Selecione...'],
+    ...residents.map(r => [r.id, r.name + ' - ' + (r.block ? 'Bl ' + r.block + ' ' : '') + 'Ap ' + r.apartment])]);
+  const filter = h('input', { placeholder: 'Digite para filtrar os moradores', oninput: ev => {
+    const q = ev.target.value.toLowerCase();
+    for (const o of sel.querySelectorAll('option')) o.hidden = o.value !== '' && !o.textContent.toLowerCase().includes(q);
+  } });
+  modal(v.id ? 'Editar veículo' : 'Novo veículo', [filter, sel,
+    h('div', { className: 'grid' },
+      field('Placa', 'plate', v.plate, { required: true, maxLength: 8, placeholder: 'ABC1D23' }),
+      field('Modelo do carro', 'model', v.model, { required: true }), field('Cor', 'color', v.color),
+      field('Número da tag', 'tag', v.tag, { required: true, placeholder: 'Número no verso da tag' })),
+    h('p', { className: 'muted' }, 'Se a antena não reconhecer a tag, aproxime o carro e clique no número que aparecer em "Tags lidas sem cadastro", na Portaria.'),
+    check('Veículo liberado', 'active', v.id ? v.active : true),
+  ], async f => {
+    await api(v.id ? 'PUT' : 'POST', 'vehicles' + (v.id ? '/' + v.id : ''), { ...f, resident_id: Number(f.resident_id) });
+    toast('Veículo salvo.'); setTimeout(render, 0);
+  });
+}
+
+// ---------- funcionários ----------
+async function pageEmployees(el) {
+  const l = await api('GET', 'employees');
+  const roles = me.role === 'admin' ? [['porteiro', 'Porteiro'], ['supervisor', 'Supervisor'], ['admin', 'Administrador']] : [['porteiro', 'Porteiro']];
+  const edit = e => modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
+    h('div', { className: 'grid' }, field('Nome', 'name', e.name, { required: true }), field('CPF', 'cpf', e.cpf), field('Telefone', 'phone', e.phone),
+      field('Usuário de acesso', 'username', e.username, { required: true }),
+      field(e.id ? 'Nova senha (deixe vazio para manter)' : 'Senha', 'password', '', { type: 'password', autocomplete: 'new-password', required: !e.id }),
+      select('Perfil', 'role', e.role, roles)),
+    check('Ativo', 'active', e.id ? e.active : true),
+  ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); me = await api('GET', 'me'); toast('Funcionário salvo.'); setTimeout(render, 0); });
+  el.append(h('div', { className: 'bar' }, btn('Novo funcionário', () => edit({}))),
+    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, e.role, e.phone, e.active ? 'Ativo' : 'Inativo',
+      (me.role === 'admin' || e.role === 'porteiro') && btn('Editar', () => edit(e), 'alt')])));
+}
+
+// ---------- equipamentos ----------
+const deviceTypes = [['intelbras', 'Facial Intelbras (Bio-T)'], ['controlid', 'Facial Control iD'], ['hikvision', 'Facial Hikvision'], ['antena', 'Antena de tag (TCP)']];
+async function pageDevices(el) {
+  const l = await api('GET', 'devices');
+  const admin = me.role === 'admin';
+  const edit = d => modal(d.id ? 'Editar equipamento' : 'Novo equipamento', [
+    h('div', { className: 'grid' }, field('Nome (ex.: Portaria entrada)', 'name', d.name, { required: true }), select('Tipo', 'type', d.type, deviceTypes),
+      field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário (facial)', 'username', d.username),
+      field(d.id ? 'Senha (vazio = manter)' : 'Senha (facial)', 'password', '', { type: 'password', autocomplete: 'new-password' })),
+    check('Ativo', 'active', d.id ? d.active : true),
+  ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
+  el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),
+    btn('Exportar fotos e planilha (outros leitores)', () => location.href = '/api/export/faces', 'alt')),
+    table(['Nome', 'Tipo', 'Endereço', 'Situação', ''], l.map(d => [d.name, (deviceTypes.find(t => t[0] === d.type) || [0, d.type])[1], d.host, d.active ? 'Ativo' : 'Inativo',
+      h('div', null,
+        btn('Testar', async () => { await api('POST', 'devices/' + d.id + '/test'); toast('Comunicação OK.'); }, 'alt'),
+        d.type !== 'antena' && btn('Sincronizar moradores', async () => {
+          const r = await api('POST', 'devices/' + d.id + '/sync'); toast(r.ok + ' enviados, ' + r.failed + ' com falha.', r.failed > 0);
+        }, 'alt'),
+        admin && btn('Editar', () => edit(d), 'alt'),
+        admin && btn('Excluir', async () => {
+          if (!confirm('Excluir ' + d.name + '? As pessoas já gravadas no leitor NÃO são apagadas. Para isso, desative os moradores antes.')) return;
+          await api('DELETE', 'devices/' + d.id); render();
+        }, 'danger'))])));
+  if (admin) {
+    const { token } = await api('GET', 'integration');
+    el.append(h('div', { className: 'card' }, h('h2', null, 'Integração com controladoras e outros sistemas'),
+      h('p', null, 'Envie POST para ', h('code', null, location.origin + '/api/integracao/acesso'), ' com o cabeçalho ', h('code', null, 'Authorization: Bearer ' + token),
+        ' e o corpo ', h('code', null, '{"tag":"123456","origem":"Portaria"}'), '. A resposta informa se o acesso está liberado.')));
+  }
+}
+
+// ---------- backup ----------
+async function pageBackup(el) {
+  el.append(h('div', { className: 'card' }, h('h2', null, 'Fazer backup'),
+    h('p', null, 'Gera um arquivo .zip com todos os dados e fotos. Guarde-o em local seguro, fora deste servidor. O sistema também salva um backup automático por dia na pasta ',
+      h('code', null, 'C:\\ProgramData\\BlueVillage\\backups'), '.'),
+    btn('Baixar backup agora', () => location.href = '/api/backup')));
+  if (me.role !== 'admin') return;
+  const file = h('input', { type: 'file', accept: '.zip' });
+  el.append(h('div', { className: 'card' }, h('h2', null, 'Restaurar backup'),
+    h('p', { className: 'no' }, 'Atenção: todos os dados atuais serão substituídos pelos do arquivo.'), file,
+    btn('Restaurar', async () => {
+      if (!file.files[0]) throw new Error('Escolha o arquivo de backup.');
+      if (!confirm('Confirma a restauração? Os dados atuais serão substituídos.')) return;
+      await api('POST', 'backup/restore', file.files[0], true);
+      toast('Backup restaurado. Entre novamente e sincronize os leitores faciais.'); me = null; showLogin();
+    }, 'danger')));
+}
+
+start().catch(e => toast(e.message, true));

@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS employees (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','supervisor','porteiro')),
+  cpf TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS residents (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  cpf TEXT NOT NULL DEFAULT '',
+  rg TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  block TEXT NOT NULL DEFAULT '',
+  apartment TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'proprietario',
+  notes TEXT NOT NULL DEFAULT '',
+  photo TEXT NOT NULL DEFAULT '',
+  consent BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS residents_cpf ON residents (cpf) WHERE cpf <> '';
+CREATE TABLE IF NOT EXISTS vehicles (
+  id BIGSERIAL PRIMARY KEY,
+  resident_id BIGINT NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
+  plate TEXT NOT NULL UNIQUE,
+  model TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '',
+  tag TEXT NOT NULL UNIQUE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS devices (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  host TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  password TEXT NOT NULL DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS sync_status (
+  resident_id BIGINT NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
+  device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  ok BOOLEAN NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (resident_id, device_id)
+);
+CREATE TABLE IF NOT EXISTS events (
+  id BIGSERIAL PRIMARY KEY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source TEXT NOT NULL,
+  credential TEXT NOT NULL,
+  allowed BOOLEAN NOT NULL,
+  description TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_at ON events (at DESC);
+`
+
+// Ordem respeita as chaves estrangeiras (usada no backup/restauração).
+var tables = []string{"employees", "residents", "vehicles", "devices", "sync_status", "events"}
+
+func buildDSN(host, port, user, pass, db string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=prefer"}
+	return u.String()
+}
+
+// createDatabase cria o banco caso ainda não exista.
+func createDatabase(ctx context.Context, host, port, user, pass, name string) error {
+	conn, err := pgx.Connect(ctx, buildDSN(host, port, user, pass, "postgres"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)", name).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err = conn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()+" ENCODING 'UTF8' TEMPLATE template0")
+	return err
+}
+
+func openDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	if dsn == "" {
+		return nil, errors.New("banco de dados não configurado")
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := pool.Exec(ctx, schema); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("criando tabelas: %w", err)
+	}
+	if err := ensureAdmin(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+func ensureAdmin(ctx context.Context, pool *pgxpool.Pool) error {
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM employees WHERE role='admin' AND active").Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("blue@blue"), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO employees(name,username,password_hash,role) VALUES('Administrador','admin',$1,'admin')
+	  ON CONFLICT (username) DO UPDATE SET password_hash=$1, role='admin', active=TRUE`, string(hash))
+	return err
+}
