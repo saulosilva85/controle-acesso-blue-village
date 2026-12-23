@@ -133,9 +133,10 @@ const eventCols = ['Data/hora', 'Origem', 'Tag', 'Situação', 'Veículo / morad
 
 // ---------- calendário ----------
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const FIRST_YEAR = 1900, LAST_YEAR = 2100;
 const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 
-// seletor de data próprio; onChange recebe 'aaaa-mm-dd' ou '' (todas as datas). Datas futuras ficam bloqueadas.
+// seletor de data próprio; onChange recebe 'aaaa-mm-dd' ou '' (todas as datas). Permite de 1900 a 2100.
 function datePicker(onChange) {
   let value = '', view = new Date();
   const label = h('span', null), pop = h('div', { className: 'cal hidden', role: 'dialog', 'aria-label': 'Escolher data' });
@@ -162,24 +163,20 @@ function datePicker(onChange) {
   const button = (text, cls, title, onclick, disabled) => h('button', { type: 'button', className: cls, title, disabled, onclick }, text);
   function draw() {
     const y = view.getFullYear(), m = view.getMonth(), now = new Date(), today = iso(now);
-    const move = months => () => {
-      view = new Date(y, m + months, 1);
-      if (view > now) view = new Date(now.getFullYear(), now.getMonth(), 1);
-      draw();
-    };
+    const move = months => () => { view = new Date(y, m + months, 1); draw(); };
     const month = h('select', { 'aria-label': 'Mês', onchange: ev => { view = new Date(y, Number(ev.target.value), 1); draw(); } },
-      MONTHS.map((n, i) => h('option', { value: i, selected: i === m, disabled: y === now.getFullYear() && i > now.getMonth() }, n)));
-    const year = h('select', { 'aria-label': 'Ano', onchange: ev => { view = new Date(Number(ev.target.value), m, 1); if (view > now) view = new Date(); draw(); } },
-      Array.from({ length: 8 }, (_, i) => now.getFullYear() - i).map(n => h('option', { value: n, selected: n === y }, String(n))));
+      MONTHS.map((n, i) => h('option', { value: i, selected: i === m }, n)));
+    const year = h('select', { 'aria-label': 'Ano', onchange: ev => { view = new Date(Number(ev.target.value), m, 1); draw(); } },
+      Array.from({ length: LAST_YEAR - FIRST_YEAR + 1 }, (_, i) => FIRST_YEAR + i).map(n => h('option', { value: n, selected: n === y }, String(n))));
     const first = new Date(y, m, 1).getDay();
     const days = Array.from({ length: 42 }, (_, i) => {
       const d = new Date(y, m, i - first + 1), v = iso(d);
       const cls = 'day' + (d.getMonth() !== m ? ' other' : '') + (v === today ? ' today' : '') + (v === value ? ' on' : '');
-      return button(String(d.getDate()), cls, d.toLocaleDateString('pt-BR'), () => pick(v), v > today);
+      return button(String(d.getDate()), cls, d.toLocaleDateString('pt-BR'), () => pick(v), d.getFullYear() < FIRST_YEAR || d.getFullYear() > LAST_YEAR);
     });
     pop.replaceChildren(
-      h('div', { className: 'cal-head' }, button('‹', 'nav', 'Mês anterior', move(-1)), month, year,
-        button('›', 'nav', 'Próximo mês', move(1), y === now.getFullYear() && m === now.getMonth())),
+      h('div', { className: 'cal-head' }, button('‹', 'nav', 'Mês anterior', move(-1), y === FIRST_YEAR && m === 0), month, year,
+        button('›', 'nav', 'Próximo mês', move(1), y === LAST_YEAR && m === 11)),
       h('div', { className: 'cal-grid' }, ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(d => h('b', null, d)), days),
       h('div', { className: 'cal-foot' }, button('Todas as datas', '', '', () => pick('')),
         button('Ontem', '', '', () => pick(iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)))),
