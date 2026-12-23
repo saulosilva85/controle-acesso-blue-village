@@ -51,6 +51,11 @@ Zeros à esquerda e separadores do número da tag são ignorados.
 
 ## Segurança
 
+- Senhas de login: hash bcrypt (não é possível recuperar).
+- Senhas do PostgreSQL (`config.json`) e dos leitores faciais (banco e backups): AES-256-GCM.
+  A chave fica em `secret.key`, protegida pela DPAPI do Windows e válida só neste computador.
+  Ao restaurar um backup em **outro servidor**, digite novamente as senhas dos leitores.
+
 A comunicação é HTTP: use somente na rede interna, nunca exposta à internet.
 Fotos faciais são dados biométricos (LGPD): colete consentimento e restrinja o acesso.
 

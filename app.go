@@ -152,7 +152,7 @@ func (a *App) currentUser(r *http.Request) (u User, err error) {
 	if err != nil {
 		return u, denied
 	}
-	u.DefaultPassword = u.Username == "admin" && bcrypt.CompareHashAndPassword([]byte(hash), []byte("blue@blue")) == nil
+	u.DefaultPassword = u.Username == "admin" && hash == defaultAdminHash
 	return u, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -33,6 +34,16 @@ type Device struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Active   bool   `json:"active"`
+}
+
+// openPassword descriptografa a senha lida do banco. Se o backup veio de outro
+// servidor, a senha fica vazia e precisa ser digitada novamente.
+func (d *Device) openPassword() {
+	p, err := decrypt(d.Password)
+	if err != nil {
+		log.Printf("equipamento %s: digite a senha novamente (%v)", d.Name, err)
+	}
+	d.Password = p
 }
 
 type FaceDriver interface {
@@ -281,6 +292,7 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &d.Active); err != nil {
 			return nil, err
 		}
+		d.openPassword()
 		if faceTypes[d.Type] {
 			out = append(out, d)
 		}
@@ -352,6 +364,7 @@ func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
 	for rows.Next() {
 		var d Device
 		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password); err == nil {
+			d.openPassword()
 			devs = append(devs, d)
 		}
 	}

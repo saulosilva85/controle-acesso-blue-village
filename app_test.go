@@ -98,6 +98,29 @@ func TestSistema(t *testing.T) {
 	for _, typ := range []string{"intelbras", "controlid", "hikvision"} {
 		req("POST", "/api/devices", map[string]any{"name": typ, "type": typ, "host": fake.URL, "username": "a", "password": "b", "active": true}, 200)
 	}
+	// senhas não podem ficar legíveis no disco nem no banco
+	cfgFile, _ := os.ReadFile(configPath())
+	if !strings.Contains(string(cfgFile), encPrefix) || strings.Contains(string(cfgFile), "postgres://") {
+		t.Fatalf("senha do banco exposta: %s", cfgFile)
+	}
+	if c, err := loadConfig(); err != nil || c.DatabaseURL != app.config().DatabaseURL {
+		t.Fatal("configuração não pôde ser relida", err)
+	}
+	var stored string
+	app.pool().QueryRow(ctx, "SELECT password FROM devices WHERE id=1").Scan(&stored)
+	if !strings.HasPrefix(stored, encPrefix) {
+		t.Fatalf("senha do leitor exposta: %s", stored)
+	}
+	if d, _ := app.device(ctx, 1); d.Password != "b" {
+		t.Fatal("senha do leitor não foi recuperada")
+	}
+	app.pool().Exec(ctx, "UPDATE devices SET password='b' WHERE id=2")
+	if err := encryptDevicePasswords(ctx, app.pool()); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := app.device(ctx, 2); d.Password != "b" {
+		t.Fatal("migração da senha falhou")
+	}
 	var img bytes.Buffer
 	jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 40, 40)), nil)
 	resident := map[string]any{"name": "Maria Teste", "apartment": "101", "block": "A", "kind": "proprietario", "active": true, "consent": false,

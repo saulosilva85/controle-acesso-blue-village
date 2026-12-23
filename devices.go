@@ -44,6 +44,9 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 		}
 	}
 	var err error
+	if d.Password, err = encrypt(d.Password); err != nil {
+		return err
+	}
 	if id := pathID(r); id == 0 {
 		_, err = a.pool().Exec(r.Context(), "INSERT INTO devices(name,type,host,username,password,active) VALUES($1,$2,$3,$4,$5,$6)",
 			d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
@@ -73,7 +76,9 @@ func (a *App) device(ctx context.Context, id int64) (d Device, err error) {
 		Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &d.Active)
 	if err != nil {
 		err = httpError{404, "Equipamento não encontrado."}
+		return
 	}
+	d.openPassword()
 	return
 }
 

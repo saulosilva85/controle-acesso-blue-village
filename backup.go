@@ -173,6 +173,9 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err := ensureAdmin(r.Context(), a.pool()); err != nil {
 		return err
 	}
+	if err := encryptDevicePasswords(r.Context(), a.pool()); err != nil {
+		return err
+	}
 	a.smu.Lock()
 	a.sessions = map[string]session{}
 	a.smu.Unlock()

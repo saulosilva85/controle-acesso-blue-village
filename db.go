@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 )
+
+// Hash bcrypt da senha inicial do admin (ver README). Troque-a no primeiro acesso.
+const defaultAdminHash = "$2a$12$uaFdETZR4nYg8J1IZr0vJe3pG3lGFjYET3JwPl.wfldPW0yR/L5Ia"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS employees (
@@ -118,7 +120,43 @@ func openDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		pool.Close()
 		return nil, err
 	}
+	if err := encryptDevicePasswords(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return pool, nil
+}
+
+// encryptDevicePasswords converte senhas de leitores ainda em texto puro (versão 1.0 ou backup antigo).
+func encryptDevicePasswords(ctx context.Context, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, "SELECT id,password FROM devices WHERE password<>'' AND NOT starts_with(password,$1)", encPrefix)
+	if err != nil {
+		return err
+	}
+	plain := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			rows.Close()
+			return err
+		}
+		plain[id] = p
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, p := range plain {
+		enc, err := encrypt(p)
+		if err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, "UPDATE devices SET password=$2 WHERE id=$1", id, enc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureAdmin(ctx context.Context, pool *pgxpool.Pool) error {
@@ -126,11 +164,7 @@ func ensureAdmin(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM employees WHERE role='admin' AND active").Scan(&n); err != nil || n > 0 {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte("blue@blue"), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	_, err = pool.Exec(ctx, `INSERT INTO employees(name,username,password_hash,role) VALUES('Administrador','admin',$1,'admin')
-	  ON CONFLICT (username) DO UPDATE SET password_hash=$1, role='admin', active=TRUE`, string(hash))
+	_, err := pool.Exec(ctx, `INSERT INTO employees(name,username,password_hash,role) VALUES('Administrador','admin',$1,'admin')
+	  ON CONFLICT (username) DO UPDATE SET password_hash=$1, role='admin', active=TRUE`, defaultAdminHash)
 	return err
 }

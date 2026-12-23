@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Config fica em %ProgramData%\BlueVillage\config.json no Windows.
@@ -50,10 +52,28 @@ func loadConfig() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	return c, json.Unmarshal(b, &c)
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	stored := c.DatabaseURL
+	if c.DatabaseURL, err = decrypt(stored); err != nil {
+		// chave de outro computador ou perdida: refaz a configuração inicial
+		log.Println("não foi possível ler a senha do banco:", err)
+		c.DatabaseURL = ""
+		return c, nil
+	}
+	if stored != "" && !strings.HasPrefix(stored, encPrefix) {
+		return c, saveConfig(c) // criptografa instalações antigas
+	}
+	return c, nil
 }
 
+// saveConfig grava a conexão (que contém a senha do banco) criptografada.
 func saveConfig(c Config) error {
+	var err error
+	if c.DatabaseURL, err = encrypt(c.DatabaseURL); err != nil {
+		return err
+	}
 	b, _ := json.MarshalIndent(c, "", "  ")
 	return os.WriteFile(configPath(), b, 0o600)
 }
