@@ -78,18 +78,6 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	if (id == 0 || e.Password != "") && (len(e.Password) < 6 || len(e.Password) > 72) {
 		return bad("A senha deve ter de 6 a 72 caracteres.")
 	}
-	if u.Role == "supervisor" {
-		// Supervisor gerencia apenas porteiros.
-		if e.Role != "porteiro" {
-			return httpError{403, "Supervisor só pode cadastrar porteiros."}
-		}
-		if id != 0 {
-			var role string
-			if err := a.pool().QueryRow(r.Context(), "SELECT role FROM employees WHERE id=$1", id).Scan(&role); err != nil || role != "porteiro" {
-				return httpError{403, "Supervisor só pode alterar porteiros."}
-			}
-		}
-	}
 	if id == u.ID && (!e.Active || e.Role != u.Role) {
 		return bad("Você não pode desativar ou mudar o perfil do próprio usuário.")
 	}
@@ -391,9 +379,9 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/me", a.auth(func(w http.ResponseWriter, _ *http.Request, u User) error { writeJSON(w, 200, u); return nil }))
 	mux.HandleFunc("POST /api/password", a.auth(a.changePassword))
 	mux.HandleFunc("GET /api/summary", a.auth(a.summary))
-	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, adm, sup))
-	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, adm, sup))
-	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, adm, sup))
+	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, adm))
+	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, adm))
+	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, adm))
 	mux.HandleFunc("DELETE /api/employees/{id}", a.auth(a.deleteEmployee, adm))
 	mux.HandleFunc("GET /api/residents", a.auth(a.listResidents))
 	mux.HandleFunc("GET /api/residents/{id}/photo", a.auth(a.residentPhoto))
@@ -406,15 +394,15 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle))
 	mux.HandleFunc("GET /api/events", a.auth(a.listEvents))
 	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints))
-	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm, sup))
+	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm))
 	mux.HandleFunc("POST /api/devices", a.auth(a.saveDevice, adm))
 	mux.HandleFunc("PUT /api/devices/{id}", a.auth(a.saveDevice, adm))
 	mux.HandleFunc("DELETE /api/devices/{id}", a.auth(a.deleteDevice, adm))
-	mux.HandleFunc("POST /api/devices/{id}/test", a.auth(a.testDevice, adm, sup))
-	mux.HandleFunc("POST /api/devices/{id}/sync", a.auth(a.syncDevice, adm, sup))
+	mux.HandleFunc("POST /api/devices/{id}/test", a.auth(a.testDevice, adm))
+	mux.HandleFunc("POST /api/devices/{id}/sync", a.auth(a.syncDevice, adm))
 	mux.HandleFunc("GET /api/network", a.auth(a.network, adm))
 	mux.HandleFunc("GET /api/integration", a.auth(a.integrationInfo, adm))
-	mux.HandleFunc("GET /api/export/faces", a.auth(a.exportFaces, adm, sup))
-	mux.HandleFunc("GET /api/backup", a.auth(a.downloadBackup, adm, sup))
+	mux.HandleFunc("GET /api/export/faces", a.auth(a.exportFaces, adm))
+	mux.HandleFunc("GET /api/backup", a.auth(a.downloadBackup, adm))
 	mux.HandleFunc("POST /api/backup/restore", a.auth(a.restoreBackup, adm))
 }
