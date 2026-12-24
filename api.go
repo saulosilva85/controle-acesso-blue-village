@@ -266,6 +266,8 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 		return err
 	}
 	warnings := a.syncResident(r.Context(), id)
+	// bloquear ou reativar o morador vale também para os veículos nas antenas
+	warnings = append(warnings, a.syncVehicles(r.Context(), false, a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)...)
 	writeJSON(w, 200, map[string]any{"id": id, "warnings": warnings})
 	return nil
 }
@@ -273,9 +275,10 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, _ User) error {
 	id := pathID(r)
 	// Só apaga depois de remover o acesso em todos os leitores faciais.
-	if failed := a.removeFromDevices(r.Context(), id); len(failed) > 0 {
+	failed := a.removeVehicles(r.Context(), a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)
+	if failed = append(failed, a.removeFromDevices(r.Context(), id)...); len(failed) > 0 {
 		_, _ = a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id)
-		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível removê-lo de: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o leitor estiver acessível."}
+		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível remover os acessos em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM residents WHERE id=$1", id); err != nil {
 		return err
@@ -293,11 +296,13 @@ type Vehicle struct {
 	Color      string `json:"color"`
 	Tag        string `json:"tag"`
 	Active     bool   `json:"active"`
+	Antenna    string `json:"antenna_code"` // leitura da própria antena (opcional)
 }
 
 func (a *App) listVehicles(w http.ResponseWriter, r *http.Request, _ User) error {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	return a.queryJSON(w, r.Context(), `SELECT v.id,v.resident_id,v.plate,v.model,v.color,v.tag,v.active,r.name AS resident,r.block,r.apartment
+	return a.queryJSON(w, r.Context(), `SELECT v.id,v.resident_id,v.plate,v.model,v.color,v.tag,v.active,coalesce(v.antenna_code,'') AS antenna_code,
+	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM vehicle_sync s JOIN devices d ON d.id=s.device_id WHERE s.vehicle_id=v.id AND NOT s.ok) AS sync_error,r.name AS resident,r.block,r.apartment
 	  FROM vehicles v JOIN residents r ON r.id=v.resident_id
 	  WHERE $1='' OR v.plate ILIKE '%'||$2||'%' AND $2<>'' OR v.tag ILIKE '%'||$2||'%' AND $2<>'' OR v.model ILIKE '%'||$1||'%' OR r.name ILIKE '%'||$1||'%'
 	  ORDER BY v.plate LIMIT 1000`, q, normPlate(q))
@@ -307,6 +312,12 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error 
 	var v Vehicle
 	if err := decode(r, &v); err != nil {
 		return err
+	}
+	if v.Antenna = strings.TrimSpace(v.Antenna); v.Antenna == "" && areaCodeRe.MatchString(v.Tag) {
+		v.Antenna = antennaCode(v.Tag) // tag informada como "área,código"
+	}
+	if v.Antenna != "" && !strings.HasPrefix(v.Antenna, "C:") && !strings.HasPrefix(v.Antenna, "U:") {
+		return bad("Código da antena inválido.")
 	}
 	v.Plate, v.Tag, v.Model = normPlate(v.Plate), normTag(v.Tag), strings.TrimSpace(v.Model)
 	switch {
@@ -320,22 +331,28 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error 
 		return bad("Informe o número da tag.")
 	}
 	var err error
-	if id := pathID(r); id == 0 {
-		_, err = a.pool().Exec(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active) VALUES($1,$2,$3,$4,$5,$6)",
-			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active)
+	id := pathID(r)
+	if id == 0 {
+		err = a.pool().QueryRow(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active,antenna_code) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna).Scan(&id)
 	} else {
-		_, err = a.pool().Exec(r.Context(), "UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7 WHERE id=$1",
-			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active)
+		_, err = a.pool().Exec(r.Context(), "UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,antenna_code=$8 WHERE id=$1",
+			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna)
 	}
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "warnings": a.syncVehicles(r.Context(), false, id)})
 	return nil
 }
 
 func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
-	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", pathID(r)); err != nil {
+	id := pathID(r)
+	if failed := a.removeVehicles(r.Context(), id); len(failed) > 0 {
+		_, _ = a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id)
+		return httpError{409, "O veículo foi BLOQUEADO no sistema, mas não excluído, pois não foi possível removê-lo de: " + strings.Join(failed, "; ") + ". Ele ainda pode abrir o portão. Tente novamente quando a antena estiver acessível."}
+	}
+	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", id); err != nil {
 		return err
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})

@@ -239,7 +239,7 @@ async function pagePortaria(el, alive) {
       h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied]]
         .map(([t, v]) => h('div', { className: 'card' }, t, h('b', null, String(v))))),
       s.unknown.length ? h('div', { className: 'warn' }, h('b', null, 'Tags lidas sem cadastro: '),
-        s.unknown.map(u => btn(u.tag + ' (' + u.source + ')', () => vehicleModal({ tag: u.tag }), 'alt'))) : '',
+        s.unknown.map(u => btn(u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')', () => vehicleModal(/^[CU]:/.test(u.tag) ? { antenna_code: u.tag } : { tag: u.tag }), 'alt'))) : '',
       h('h2', null, 'Últimas leituras das antenas'), table(eventCols, eventRows(ev.slice(0, 20))));
   };
   await load();
@@ -345,16 +345,18 @@ async function pageVehicles(el) {
   await searchList(el, 'Buscar por placa, tag, modelo ou morador', 'Novo veículo', () => vehicleModal({}), async q => {
     const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
     return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
-      v.plate, v.model, v.color, v.tag, v.resident, v.block + ' / ' + v.apartment,
+      v.plate, v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
       v.active ? 'Ativo' : h('span', { className: 'no' }, 'Bloqueado'),
       h('div', null, btn('Editar', () => vehicleModal(v), 'alt'), btn('Excluir', async () => {
         if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '?', 'Excluir')) return;
-        await api('DELETE', 'vehicles/' + v.id); render();
+        try { await api('DELETE', 'vehicles/' + v.id); } finally { render(); }
       }, 'danger'))]));
   });
 }
 async function vehicleModal(v) {
-  const residents = await api('GET', 'residents');
+  const [residents, summary] = await Promise.all([api('GET', 'residents'), api('GET', 'summary')]);
+  const reads = summary.unknown.filter(u => /^[CU]:/.test(u.tag)).map(u => [u.tag, u.source + ' às ' + new Date(u.at).toLocaleTimeString('pt-BR') + ' (' + u.tag.slice(2) + ')']);
+  if (v.antenna_code && !reads.some(r => r[0] === v.antenna_code)) reads.unshift([v.antenna_code, 'Código atual (' + v.antenna_code.slice(2) + ')']);
   const sel = select('Morador', 'resident_id', v.resident_id, [['', 'Selecione...'],
     ...residents.map(r => [r.id, r.name + ' - ' + (r.block ? 'Bl ' + r.block + ' ' : '') + 'Ap ' + r.apartment])]);
   const filter = h('input', { placeholder: 'Digite para filtrar os moradores', oninput: ev => {
@@ -366,11 +368,14 @@ async function vehicleModal(v) {
       field('Placa', 'plate', v.plate, { required: true, maxLength: 8, placeholder: 'ABC1D23' }),
       field('Modelo do carro', 'model', v.model, { required: true }), field('Cor', 'color', v.color),
       field('Número da tag', 'tag', v.tag, { required: true, placeholder: 'Número no verso da tag' })),
-    h('p', { className: 'muted' }, 'Se a antena não reconhecer a tag, aproxime o carro e clique no número que aparecer em "Tags lidas sem cadastro", na Portaria.'),
+    select('Leitura feita pela antena (recomendado)', 'antenna_code', v.antenna_code, [['', 'Calcular pelo número da tag'], ...reads]),
+    h('p', { className: 'muted' }, 'Se o carro não for reconhecido: aproxime-o da antena, reabra este cadastro e escolha a leitura que aparecer na lista.'),
     check('Veículo liberado', 'active', v.id ? v.active : true),
   ], async f => {
-    await api(v.id ? 'PUT' : 'POST', 'vehicles' + (v.id ? '/' + v.id : ''), { ...f, resident_id: Number(f.resident_id) });
-    toast('Veículo salvo.'); setTimeout(render, 0);
+    const res = await api(v.id ? 'PUT' : 'POST', 'vehicles' + (v.id ? '/' + v.id : ''), { ...f, resident_id: Number(f.resident_id) });
+    if (res.warnings.length) toast('Salvo, mas houve falha na antena: ' + res.warnings.join('; '), true);
+    else toast('Veículo salvo.');
+    setTimeout(render, 0);
   });
 }
 
@@ -395,14 +400,14 @@ async function pageEmployees(el) {
 }
 
 // ---------- equipamentos ----------
-const deviceTypes = [['intelbras', 'Facial Intelbras (Bio-T)'], ['controlid', 'Facial Control iD'], ['hikvision', 'Facial Hikvision'], ['antena', 'Antena de tag (TCP)']];
+const deviceTypes = [['intelbras', 'Facial Intelbras (Bio-T)'], ['controlid', 'Facial Control iD'], ['hikvision', 'Facial Hikvision'], ['controlid_uhf', 'Antena Control iD iDUHF / iDUHF Lite'], ['antena', 'Antena genérica de tag (TCP)']];
 async function pageDevices(el) {
   const l = await api('GET', 'devices');
   const admin = me.role === 'admin';
   const edit = d => modal(d.id ? 'Editar equipamento' : 'Novo equipamento', [
     h('div', { className: 'grid' }, field('Nome (ex.: Portaria entrada)', 'name', d.name, { required: true }), select('Tipo', 'type', d.type, deviceTypes),
-      field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário (facial)', 'username', d.username),
-      field(d.id ? 'Senha (vazio = manter)' : 'Senha (facial)', 'password', '', { type: 'password', autocomplete: 'new-password' })),
+      field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário do equipamento', 'username', d.username),
+      field(d.id ? 'Senha (vazio = manter)' : 'Senha do equipamento', 'password', '', { type: 'password', autocomplete: 'new-password' })),
     check('Ativo', 'active', d.id ? d.active : true),
   ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),
@@ -410,7 +415,7 @@ async function pageDevices(el) {
     table(['Nome', 'Tipo', 'Endereço', 'Situação', ''], l.map(d => [d.name, (deviceTypes.find(t => t[0] === d.type) || [0, d.type])[1], d.host, d.active ? 'Ativo' : 'Inativo',
       h('div', null,
         btn('Testar', async () => { await api('POST', 'devices/' + d.id + '/test'); toast('Comunicação OK.'); }, 'alt'),
-        d.type !== 'antena' && btn('Sincronizar moradores', async () => {
+        d.type !== 'antena' && btn(d.type === 'controlid_uhf' ? 'Sincronizar veículos' : 'Sincronizar moradores', async () => {
           const r = await api('POST', 'devices/' + d.id + '/sync'); toast(r.ok + ' enviados, ' + r.failed + ' com falha.', r.failed > 0);
         }, 'alt'),
         admin && btn('Editar', () => edit(d), 'alt'),

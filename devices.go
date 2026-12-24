@@ -28,7 +28,7 @@ func (a *App) listDevices(w http.ResponseWriter, r *http.Request, _ User) error 
 
 // accessPoints lista os leitores faciais (só nome) para liberar ou bloquear moradores.
 func (a *App) accessPoints(w http.ResponseWriter, r *http.Request, _ User) error {
-	return a.queryJSON(w, r.Context(), "SELECT id,name FROM devices WHERE type<>'antena' ORDER BY name")
+	return a.queryJSON(w, r.Context(), "SELECT id,name FROM devices WHERE type NOT IN ('antena','controlid_uhf') ORDER BY name")
 }
 
 func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
@@ -40,7 +40,7 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	if d.Name == "" || d.Host == "" {
 		return bad("Informe o nome e o endereço IP.")
 	}
-	if !faceTypes[d.Type] && d.Type != "antena" {
+	if !faceTypes[d.Type] && d.Type != "antena" && d.Type != uhfType {
 		return bad("Tipo inválido.")
 	}
 	if d.Type == "antena" {
@@ -122,6 +122,18 @@ func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	}
 	if err := drv.Test(r.Context()); err != nil {
 		return bad(err.Error())
+	}
+	if d.Type == uhfType {
+		ok, failed := 0, 0
+		for _, id := range a.vehicleIDs(r.Context(), "SELECT id FROM vehicles ORDER BY id") {
+			if a.syncVehicle(r.Context(), d, id, false) != nil {
+				failed++
+			} else {
+				ok++
+			}
+		}
+		writeJSON(w, 200, map[string]int{"ok": ok, "failed": failed})
+		return nil
 	}
 	rows, err := a.pool().Query(r.Context(), `SELECT id FROM residents WHERE (active AND photo<>'') OR id IN (SELECT resident_id FROM sync_status WHERE device_id=$1)`, d.ID)
 	if err != nil {

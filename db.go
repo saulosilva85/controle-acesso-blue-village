@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS sync_status (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (resident_id, device_id)
 );
+-- colunas novas aceitam NULL para restaurar backups antigos
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS antenna_code TEXT;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_log BIGINT;
+CREATE TABLE IF NOT EXISTS vehicle_sync (
+  vehicle_id BIGINT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  ok BOOLEAN NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (vehicle_id, device_id)
+);
 CREATE TABLE IF NOT EXISTS events (
   id BIGSERIAL PRIMARY KEY,
   at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -87,7 +97,7 @@ CREATE INDEX IF NOT EXISTS events_at ON events (at DESC);
 `
 
 // Ordem respeita as chaves estrangeiras (usada no backup/restauração).
-var tables = []string{"employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "events"}
+var tables = []string{"employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "vehicle_sync", "events"}
 
 func buildDSN(host, port, user, pass, db string) string {
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=prefer"}

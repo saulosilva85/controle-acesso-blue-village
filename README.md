@@ -45,7 +45,7 @@ Configuração, log e backups ficam em `C:\ProgramData\BlueVillage`.
 |---|---|
 | Intelbras (linha Bio-T) | envio automático (API CGI) |
 | Control iD | envio automático (Access API, grupo de acesso 1) |
-| Hikvision | envio automático (ISAPI, biblioteca de faces 1, porta 1) |
+| Hikvision (ex.: DS-K1T672MWF) | envio automático (ISAPI, biblioteca de faces 1, porta 1) |
 | Outros | exportação de fotos + planilha CSV, ou novo driver em `facial.go` |
 
 **Os drivers foram testados apenas com um simulador. Valide no equipamento real.**
@@ -60,12 +60,17 @@ Faces cadastradas diretamente no aparelho, fora do sistema, não são removidas 
 
 ## Antenas de tag veicular
 
+**Control iD iDUHF / iDUHF Lite** (a antena abre o portão sozinha): cadastre com o IP, usuário e senha dela.
+O sistema grava os veículos (usuários a partir de 800000001, regra de acesso `BlueVillage`), remove os bloqueados
+e importa as leituras para o histórico. Cadastros antigos feitos direto na antena não são apagados.
+Ainda não testado em antena real.
+
 - **Antena com TCP** que envia o número da tag como texto, uma por linha: cadastre em Equipamentos como `IP:porta`.
 - **Controladora ou outro software**: `POST /api/integracao/acesso` com o token mostrado em Equipamentos.
 - **Antena ligada por Wiegand a uma controladora**: o servidor não recebe a leitura e o cadastro feito aqui
   não é gravado na controladora. É preciso uma integração específica para o modelo.
 
-Este sistema informa se a tag está liberada e registra o evento; ele não aciona o portão.
+Nas antenas genéricas o sistema apenas informa e registra; não aciona o portão.
 Zeros à esquerda e separadores do número da tag são ignorados.
 
 ## Backup

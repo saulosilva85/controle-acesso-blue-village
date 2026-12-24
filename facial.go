@@ -65,7 +65,7 @@ func driverFor(d Device) (FaceDriver, error) {
 	switch d.Type {
 	case "intelbras":
 		return intelbras{c}, nil
-	case "controlid":
+	case "controlid", uhfType:
 		return &controlID{client: c}, nil
 	case "hikvision":
 		return hikvision{c}, nil
@@ -318,7 +318,7 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	if enrolled {
 		var raw []byte
 		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
-			err = drv.Upsert(ctx, id, name, raw)
+			err = drv.Upsert(ctx, faceIDBase+id, name, raw)
 		}
 	} else {
 		var had bool
@@ -327,7 +327,7 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 		if !had && !blocked {
 			return nil
 		}
-		err = drv.Remove(ctx, id)
+		err = drv.Remove(ctx, faceIDBase+id)
 	}
 	if err == nil && !enrolled {
 		_, err = a.pool().Exec(ctx, "DELETE FROM sync_status WHERE resident_id=$1 AND device_id=$2", id, d.ID)
@@ -377,7 +377,7 @@ func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
 	for _, d := range devs {
 		drv, err := driverFor(d)
 		if err == nil {
-			err = drv.Remove(ctx, id)
+			err = drv.Remove(ctx, faceIDBase+id)
 		}
 		if err != nil {
 			failed = append(failed, d.Name+" ("+err.Error()+")")
@@ -393,6 +393,7 @@ func (a *App) retryFailed(ctx context.Context) {
 	if a.pool() == nil {
 		return
 	}
+	a.retryVehicles(ctx)
 	devs, err := a.faceDevices(ctx)
 	if err != nil {
 		return

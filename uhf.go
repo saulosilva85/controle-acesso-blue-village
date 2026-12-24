@@ -1,0 +1,441 @@
+package main
+
+// Antenas Control iD iDUHF / iDUHF Lite: o próprio aparelho decide e abre o portão.
+// O sistema grava os veículos nele (Access API) e importa o registro de leituras.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const uhfType = "controlid_uhf"
+
+// Numeração reservada, para não colidir com quem já está gravado direto nos aparelhos.
+const (
+	faceIDBase    int64 = 900_000_000
+	vehicleIDBase int64 = 800_000_000
+)
+
+const accessGranted = 7 // código de "acesso concedido" da Access API
+
+var areaCodeRe = regexp.MustCompile(`^\s*(\d{1,5})\s*,\s*(\d{1,10})\s*$`)
+
+// antennaCode define o que gravar na antena. Formatos: "C:<número>" (modo Standard,
+// objeto cards) ou "U:<hex>" (modo Extended, objeto uhf_tags).
+func antennaCode(typed string) string {
+	if m := areaCodeRe.FindStringSubmatch(typed); m != nil {
+		area, _ := strconv.ParseUint(m[1], 10, 32)
+		code, _ := strconv.ParseUint(m[2], 10, 32)
+		return "C:" + strconv.FormatUint(area<<32+code, 10)
+	}
+	if d, err := strconv.ParseUint(strings.TrimSpace(typed), 10, 32); err == nil && d > 0 {
+		// Número decimal impresso (Wiegand): parte alta é a área, 16 bits finais o código.
+		return "C:" + strconv.FormatUint((d>>16)<<32|d&0xFFFF, 10)
+	}
+	return ""
+}
+
+func (d *controlID) api(ctx context.Context, action string, body any, out any) error {
+	b, err := d.json(ctx, "POST", "/"+action+".fcgi?session="+d.session, body)
+	if err != nil || out == nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
+}
+
+func (d *controlID) load(ctx context.Context, object string, extra map[string]any) ([]map[string]any, error) {
+	body := map[string]any{"object": object}
+	for k, v := range extra {
+		body[k] = v
+	}
+	var out map[string][]map[string]any
+	if err := d.api(ctx, "load_objects", body, &out); err != nil {
+		return nil, err
+	}
+	return out[object], nil
+}
+
+func (d *controlID) create(ctx context.Context, object string, v map[string]any) error {
+	return d.api(ctx, "create_objects", map[string]any{"object": object, "values": []any{v}}, nil)
+}
+
+func num(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case string:
+		i, _ := strconv.ParseInt(n, 10, 64)
+		return i
+	}
+	return 0
+}
+
+// accessRule garante uma regra "sempre liberado" do sistema em todos os portais.
+func (d *controlID) accessRule(ctx context.Context) (int64, error) {
+	find := func() (int64, error) {
+		rules, err := d.load(ctx, "access_rules", nil)
+		for _, r := range rules {
+			if r["name"] == "BlueVillage" {
+				return num(r["id"]), nil
+			}
+		}
+		return 0, err
+	}
+	id, err := find()
+	if err != nil {
+		return 0, err
+	}
+	if id == 0 {
+		if err := d.create(ctx, "access_rules", map[string]any{"name": "BlueVillage", "type": 1, "priority": 0}); err != nil {
+			return 0, err
+		}
+		if id, err = find(); err != nil || id == 0 {
+			return 0, errors.New("a antena não criou a regra de acesso")
+		}
+	}
+	// completa os vínculos caso uma tentativa anterior tenha parado no meio
+	link := func(object, source, column string) error {
+		items, err := d.load(ctx, source, nil)
+		if err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			return fmt.Errorf("a antena não tem %s configurado", source)
+		}
+		if source == "time_zones" {
+			items = items[:1] // horário padrão "sempre"
+		}
+		links, err := d.load(ctx, object, nil)
+		if err != nil {
+			return err
+		}
+		have := map[int64]bool{}
+		for _, l := range links {
+			if num(l["access_rule_id"]) == id {
+				have[num(l[column])] = true
+			}
+		}
+		for _, it := range items {
+			if !have[num(it["id"])] {
+				if err := d.create(ctx, object, map[string]any{"access_rule_id": id, column: num(it["id"])}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := link("portal_access_rules", "portals", "portal_id"); err != nil {
+		return 0, err
+	}
+	return id, link("access_rule_time_zones", "time_zones", "time_zone_id")
+}
+
+func (d *controlID) removeVehicle(ctx context.Context, vid int64) error {
+	uid := vehicleIDBase + vid
+	for _, object := range []string{"cards", "uhf_tags", "user_access_rules", "users"} {
+		column := "user_id"
+		if object == "users" {
+			column = "id"
+		}
+		err := d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{column: uid}}}, nil)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string) error {
+	kind, value, ok := strings.Cut(code, ":")
+	if !ok {
+		return errors.New("tag sem código para a antena: use uma leitura da própria antena")
+	}
+	object, v := "uhf_tags", any(value)
+	if kind == "C" {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return errors.New("código da tag inválido")
+		}
+		object, v = "cards", n
+	}
+	rule, err := d.accessRule(ctx)
+	if err != nil {
+		return err
+	}
+	if err := d.removeVehicle(ctx, vid); err != nil {
+		return err
+	}
+	// a tag não pode estar em outro cadastro feito direto na antena
+	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
+	if err != nil {
+		return err
+	}
+	if len(used) > 0 {
+		return fmt.Errorf("esta tag já está gravada na antena no usuário %d; apague esse cadastro antigo na antena", num(used[0]["user_id"]))
+	}
+	uid := vehicleIDBase + vid
+	if err := d.create(ctx, "users", map[string]any{"id": uid, "name": name, "registration": "BV" + strconv.FormatInt(vid, 10), "password": ""}); err != nil {
+		return err
+	}
+	if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
+		return err
+	}
+	return d.create(ctx, "user_access_rules", map[string]any{"user_id": uid, "access_rule_id": rule})
+}
+
+// ---- sincronização de veículos ----
+
+func (a *App) uhfDevices(ctx context.Context) ([]Device, error) {
+	rows, err := a.pool().Query(ctx, "SELECT id,name,type,host,username,password,active FROM devices WHERE active AND type=$1 ORDER BY id", uhfType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &d.Active); err != nil {
+			return nil, err
+		}
+		d.openPassword()
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func openAntenna(ctx context.Context, d Device) (*controlID, error) {
+	drv, err := driverFor(d)
+	if err != nil {
+		return nil, err
+	}
+	c, ok := drv.(*controlID)
+	if !ok {
+		return nil, errors.New("equipamento não é uma antena Control iD")
+	}
+	return c, c.Test(ctx)
+}
+
+// syncVehicle grava o veículo liberado na antena ou o remove se estiver bloqueado.
+// Com remove=true, apaga independentemente da situação (usado antes de excluir).
+func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool) error {
+	a.syncMu.Lock()
+	defer a.syncMu.Unlock()
+	var name, plate, code, tag string
+	var allowed bool
+	if err := a.pool().QueryRow(ctx, `SELECT r.name,v.plate,coalesce(v.antenna_code,''),v.tag,v.active AND r.active
+	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.id=$1`, vid).Scan(&name, &plate, &code, &tag, &allowed); err != nil {
+		return err
+	}
+	if code == "" {
+		code = antennaCode(tag)
+	}
+	allowed = allowed && !remove
+	c, err := openAntenna(ctx, d)
+	if err == nil {
+		if allowed {
+			err = c.putVehicle(ctx, vid, plate+" "+name, code)
+		} else {
+			err = c.removeVehicle(ctx, vid)
+		}
+	}
+	msg := "sincronizado"
+	if err != nil {
+		msg = err.Error()
+	}
+	if _, e := a.pool().Exec(ctx, `INSERT INTO vehicle_sync(vehicle_id,device_id,ok,message) VALUES($1,$2,$3,$4)
+	  ON CONFLICT (vehicle_id,device_id) DO UPDATE SET ok=$3,message=$4`, vid, d.ID, err == nil, msg); e != nil {
+		return e
+	}
+	return err
+}
+
+// syncVehicles atualiza os veículos informados em todas as antenas.
+func (a *App) syncVehicles(ctx context.Context, remove bool, ids ...int64) []string {
+	warnings := []string{}
+	devs, err := a.uhfDevices(ctx)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	for _, d := range devs {
+		for _, id := range ids {
+			if err := a.syncVehicle(ctx, d, id, remove); err != nil {
+				warnings = append(warnings, d.Name+": "+err.Error())
+			}
+		}
+	}
+	return warnings
+}
+
+// removeVehicles apaga das antenas (inclusive desativadas) antes da exclusão do cadastro.
+func (a *App) removeVehicles(ctx context.Context, ids ...int64) []string {
+	var failed []string
+	for _, id := range ids {
+		rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM vehicle_sync s JOIN devices d ON d.id=s.device_id WHERE s.vehicle_id=$1`, id)
+		if err != nil {
+			return []string{err.Error()}
+		}
+		var devs []Device
+		for rows.Next() {
+			var d Device
+			if rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password) == nil {
+				d.openPassword()
+				devs = append(devs, d)
+			}
+		}
+		rows.Close()
+		for _, d := range devs {
+			if err := a.syncVehicle(ctx, d, id, true); err != nil {
+				failed = append(failed, d.Name+" ("+err.Error()+")")
+			}
+		}
+	}
+	return failed
+}
+
+func (a *App) vehicleIDs(ctx context.Context, sql string, args ...any) (ids []int64) {
+	rows, err := a.pool().Query(ctx, sql, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (a *App) retryVehicles(ctx context.Context) {
+	devs, err := a.uhfDevices(ctx)
+	if err != nil {
+		return
+	}
+	for _, d := range devs {
+		ids := a.vehicleIDs(ctx, "SELECT vehicle_id FROM vehicle_sync WHERE device_id=$1 AND NOT ok", d.ID)
+		if len(ids) == 0 {
+			continue
+		}
+		if _, err := openAntenna(ctx, d); err != nil {
+			continue
+		}
+		for _, id := range ids {
+			if err := a.syncVehicle(ctx, d, id, false); err != nil {
+				log.Println("reenvio para", d.Name, err)
+			}
+		}
+	}
+}
+
+// ---- leituras registradas pela antena ----
+
+// pollAntenna importa as leituras novas. Na primeira vez só marca o ponto de partida.
+func (a *App) pollAntenna(ctx context.Context, d Device) error {
+	c, err := openAntenna(ctx, d)
+	if err != nil {
+		return err
+	}
+	var last *int64
+	if err := a.pool().QueryRow(ctx, "SELECT last_log FROM devices WHERE id=$1", d.ID).Scan(&last); err != nil {
+		return err
+	}
+	if last == nil {
+		logs, err := c.load(ctx, "access_logs", map[string]any{"order": []string{"id", "descending"}, "limit": 1})
+		if err != nil {
+			return err
+		}
+		var max int64
+		if len(logs) > 0 {
+			max = num(logs[0]["id"])
+		}
+		_, err = a.pool().Exec(ctx, "UPDATE devices SET last_log=$2 WHERE id=$1", d.ID, max)
+		return err
+	}
+	logs, err := c.load(ctx, "access_logs", map[string]any{"where": map[string]any{"access_logs": map[string]any{"id": map[string]any{">": *last}}}, "limit": 200})
+	if err != nil {
+		return err
+	}
+	for _, l := range logs {
+		if err := a.importRead(ctx, d, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error {
+	code := ""
+	if s, _ := l["uhf_tag"].(string); s != "" && s != "0" {
+		code = "U:" + s
+	} else if n := num(l["card_value"]); n > 0 {
+		code = "C:" + strconv.FormatInt(n, 10)
+	}
+	allowed, uid := num(l["event"]) == accessGranted, num(l["user_id"])
+	desc := "Tag não cadastrada no sistema"
+	var plate, model, name, block, apt string
+	err := a.pool().QueryRow(ctx, `SELECT v.plate,v.model,r.name,r.block,r.apartment FROM vehicles v JOIN residents r ON r.id=v.resident_id
+	  WHERE v.id=$1 OR ($2<>'' AND v.antenna_code=$2) ORDER BY (v.id=$1) DESC LIMIT 1`, uid-vehicleIDBase, code).Scan(&plate, &model, &name, &block, &apt)
+	found := err == nil
+	if found {
+		desc = plate + " " + model + " - " + name + " (bloco " + block + ", ap " + apt + ")"
+	} else if allowed && uid > 0 {
+		desc = fmt.Sprintf("Cadastro feito direto na antena (usuário %d)", uid)
+	}
+	// a antena repete a leitura enquanto o carro está parado
+	key, now := d.Name+"|"+code+"|"+strconv.FormatBool(allowed), time.Now()
+	a.smu.Lock()
+	dup := now.Sub(a.lastRead[key]) < 30*time.Second
+	a.lastRead[key] = now
+	if !found && !dup && code != "" {
+		a.unknown = append([]UnknownRead{{code, d.Name, now}}, a.unknown...)
+		if len(a.unknown) > 10 {
+			a.unknown = a.unknown[:10]
+		}
+	}
+	a.smu.Unlock()
+	tx, err := a.pool().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if !dup && code != "" {
+		if _, err := tx.Exec(ctx, "INSERT INTO events(source,credential,allowed,description) VALUES($1,$2,$3,$4)", d.Name, code, allowed, desc); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, "UPDATE devices SET last_log=$2 WHERE id=$1", d.ID, num(l["id"])); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (a *App) runAntennaLogs(ctx context.Context) {
+	failing := map[int64]bool{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		a.restore.RLock()
+		if a.pool() != nil {
+			devs, _ := a.uhfDevices(ctx)
+			for _, d := range devs {
+				err := a.pollAntenna(ctx, d)
+				if err != nil && !failing[d.ID] {
+					log.Println("antena", d.Name, err) // registra só a primeira falha
+				}
+				failing[d.ID] = err != nil
+			}
+		}
+		a.restore.RUnlock()
+	}
+}

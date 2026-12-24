@@ -265,6 +265,46 @@ func TestSistema(t *testing.T) {
 		t.Fatal("o backup deveria guardar o bloqueio")
 	}
 
+	// antena Control iD: grava o veículo, importa leituras e remove ao bloquear
+	ant := newFakeAntenna()
+	defer ant.Close()
+	ant.add("users", map[string]any{"id": 1.0, "name": "antigo"})
+	ant.add("access_logs", map[string]any{"id": 1.0, "event": 7.0, "user_id": 1.0, "card_value": 5.0})
+	req("POST", "/api/devices", map[string]any{"name": "Antena Entrada", "type": "controlid_uhf", "host": ant.URL, "username": "admin", "password": "x", "active": true}, 200)
+	devs, _ := app.uhfDevices(ctx)
+	if antennaCode("4000000") != "C:261993007360" || antennaCode("61,2304") != "C:261993007360" {
+		t.Fatal("conversão da tag")
+	}
+	req("POST", fmt.Sprintf("/api/devices/%d/sync", devs[0].ID), nil, 200)
+	vehicles := ant.count("cards")
+	if vehicles < 2 || ant.count("users") != vehicles+1 || ant.count("user_access_rules") != vehicles || ant.count("portal_access_rules") != 1 {
+		t.Fatalf("gravação na antena: %v", ant.objects)
+	}
+	if err := app.pollAntenna(ctx, devs[0]); err != nil { // ponto de partida: não importa o passado
+		t.Fatal(err)
+	}
+	ant.add("access_logs", map[string]any{"id": 2.0, "event": 7.0, "user_id": float64(vehicleIDBase + 1), "card_value": 99.0})
+	ant.add("access_logs", map[string]any{"id": 3.0, "event": 3.0, "user_id": 0.0, "card_value": 777.0})
+	if err := app.pollAntenna(ctx, devs[0]); err != nil {
+		t.Fatal(err)
+	}
+	history := string(req("GET", "/api/events", nil, 200))
+	if !strings.Contains(history, "Antena Entrada") || !strings.Contains(history, "C:777") || strings.Contains(history, `"C:5"`) {
+		t.Fatalf("leituras da antena: %s", history)
+	}
+	if !strings.Contains(string(req("GET", "/api/summary", nil, 200)), "C:777") {
+		t.Fatal("tag desconhecida deveria aparecer na portaria")
+	}
+	// veículo bloqueado sai da antena; o cadastro antigo dela permanece
+	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123456", "active": false}, 200)
+	if ant.count("cards") != vehicles-1 {
+		t.Fatal("bloqueio não removeu a tag")
+	}
+	req("DELETE", "/api/residents/1", nil, 200)
+	if ant.count("cards") != 0 || ant.count("users") != 1 {
+		t.Fatalf("exclusão do morador deveria limpar a antena: %v", ant.objects["users"])
+	}
+
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
 	req("POST", "/api/login", map[string]string{"username": "porteiro", "password": "segredo1"}, 200)
