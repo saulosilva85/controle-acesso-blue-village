@@ -45,6 +45,7 @@ type App struct {
 	fails    map[string][]time.Time
 	unknown  []UnknownRead
 	lastRead map[string]time.Time
+	tlsPort  string // preenchido quando o HTTPS está no ar
 }
 
 func newApp(ctx context.Context, cfg Config) *App {
@@ -202,7 +203,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.sessions[token] = session{id, now.Add(12 * time.Hour)}
 	delete(a.fails, ip)
 	a.smu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "bv_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "bv_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -257,6 +258,28 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func (a *App) httpsPort() string { a.mu.RLock(); defer a.mu.RUnlock(); return a.tlsPort }
+
+// network informa os endereços que os computadores clientes podem usar.
+func (a *App) network(w http.ResponseWriter, _ *http.Request, _ User) error {
+	urls := []string{}
+	if port := a.httpsPort(); port != "" {
+		names, ips := localNames()
+		for _, ip := range ips {
+			if !ip.IsLoopback() {
+				urls = append(urls, "https://"+net.JoinHostPort(ip.String(), port))
+			}
+		}
+		for _, n := range names {
+			if n != "localhost" {
+				urls = append(urls, "https://"+net.JoinHostPort(n, port))
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"urls": urls})
+	return nil
+}
+
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFS, "web")
@@ -267,7 +290,22 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/logout", a.logout)
 	a.registerAPI(mux)
 	mux.HandleFunc("POST /api/integracao/acesso", a.integrationAccess)
+	mux.HandleFunc("GET /certificado", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="certificado-bluevillage.crt"`)
+		http.ServeFile(w, r, caPath())
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Na rede, a interface só funciona em HTTPS. No próprio servidor o HTTP continua valendo,
+		// assim como para o certificado e a integração de equipamentos.
+		if port := a.httpsPort(); port != "" && r.TLS == nil && !isLocal(r) && r.URL.Path != "/certificado" && !strings.HasPrefix(r.URL.Path, "/api/integracao/") {
+			host, _, err := net.SplitHostPort(r.Host)
+			if err != nil {
+				host = r.Host
+			}
+			http.Redirect(w, r, "https://"+net.JoinHostPort(strings.Trim(host, "[]"), port)+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")

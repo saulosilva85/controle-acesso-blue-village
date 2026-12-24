@@ -7,6 +7,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -223,4 +225,54 @@ func TestSistema(t *testing.T) {
 	req("POST", "/api/login", map[string]string{"username": "porteiro", "password": "segredo1"}, 200)
 	req("GET", "/api/backup", nil, 403)
 	req("GET", "/api/residents", nil, 200)
+}
+
+func TestRede(t *testing.T) {
+	t.Setenv("BV_DATA", t.TempDir())
+	app := newApp(context.Background(), Config{})
+	srv := app.startHTTPS("127.0.0.1:0", app.routes())
+	if srv == nil {
+		t.Fatal("HTTPS não iniciou")
+	}
+	defer srv.Close()
+
+	// cliente que confia apenas no certificado instalado
+	pemData, err := os.ReadFile(caPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(pemData)
+	cli := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	res, err := cli.Get("https://127.0.0.1:" + app.httpsPort() + "/api/status")
+	if err != nil {
+		t.Fatal("certificado não confiável:", err)
+	}
+	res.Body.Close()
+
+	// o certificado vale para o IP da rede e a autoridade é reaproveitada ao reiniciar
+	ca, key, _ := loadCA([]string{"localhost"})
+	leaf, err := issueCert(ca, key, []string{"localhost"}, []net.IP{net.ParseIP("192.168.0.10")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leaf.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "192.168.0.10"}); err != nil {
+		t.Fatal(err)
+	}
+	// ...e não vale para endereços de fora da rede interna
+	outside, _ := issueCert(ca, key, []string{"exemplo.com"}, nil)
+	if _, err := outside.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "exemplo.com"}); err == nil {
+		t.Fatal("a autoridade não deveria valer para sites externos")
+	}
+
+	get := func(path, from string) int {
+		r := httptest.NewRequest("GET", "http://192.168.0.10:8080"+path, nil)
+		r.RemoteAddr = from
+		w := httptest.NewRecorder()
+		app.routes().ServeHTTP(w, r)
+		return w.Code
+	}
+	if get("/", "192.168.0.20:5000") != 307 || get("/", "127.0.0.1:5000") != 200 || get("/certificado", "192.168.0.20:5000") != 200 {
+		t.Fatal("redirecionamento para HTTPS incorreto")
+	}
 }

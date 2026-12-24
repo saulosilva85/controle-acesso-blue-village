@@ -304,7 +304,7 @@ async function residentModal(r) {
     stopCamera(); video.classList.add('hidden'); snap.classList.add('hidden');
   }, 'hidden');
   const camera = btn('Usar webcam', async () => {
-    if (!navigator.mediaDevices) throw new Error('A webcam só funciona abrindo o sistema em http://localhost:8080. Neste computador, envie um arquivo.');
+    if (!navigator.mediaDevices) throw new Error('A webcam precisa de conexão segura: abra o sistema por https://IP-DO-SERVIDOR:8443 e instale o certificado neste computador.');
     stopCamera();
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
     video.srcObject = stream; video.classList.remove('hidden'); snap.classList.remove('hidden');
@@ -413,6 +413,12 @@ async function pageDevices(el) {
           await api('DELETE', 'devices/' + d.id); render();
         }, 'danger'))])));
   if (admin) {
+    const { urls } = await api('GET', 'network');
+    el.append(h('div', { className: 'card' }, h('h2', null, 'Acesso por outros computadores'),
+      urls.length ? [h('p', null, 'No computador da portaria, abra um destes endereços:'), urls.map(u => h('p', null, h('code', null, u))),
+        h('p', null, 'Antes, instale nele o certificado do servidor (uma única vez).'),
+        btn('Baixar certificado', () => location.href = '/certificado', 'alt')]
+        : h('p', { className: 'muted' }, 'Acesso pela rede indisponível. Verifique a conexão do servidor e o arquivo de log.')));
     const { token } = await api('GET', 'integration');
     el.append(h('div', { className: 'card' }, h('h2', null, 'Integração com controladoras e outros sistemas'),
       h('p', null, 'Envie POST para ', h('code', null, location.origin + '/api/integracao/acesso'), ' com o cabeçalho ', h('code', null, 'Authorization: Bearer ' + token),

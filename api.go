@@ -374,6 +374,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/devices/{id}", a.auth(a.deleteDevice, adm))
 	mux.HandleFunc("POST /api/devices/{id}/test", a.auth(a.testDevice, adm, sup))
 	mux.HandleFunc("POST /api/devices/{id}/sync", a.auth(a.syncDevice, adm, sup))
+	mux.HandleFunc("GET /api/network", a.auth(a.network, adm))
 	mux.HandleFunc("GET /api/integration", a.auth(a.integrationInfo, adm))
 	mux.HandleFunc("GET /api/export/faces", a.auth(a.exportFaces, adm, sup))
 	mux.HandleFunc("GET /api/backup", a.auth(a.downloadBackup, adm, sup))

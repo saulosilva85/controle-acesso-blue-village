@@ -10,7 +10,25 @@ interface pelo navegador e banco de dados PostgreSQL.
 3. No próprio servidor, abra http://localhost:8080 e informe os dados do PostgreSQL (o banco é criado automaticamente).
 4. Entre com usuário `admin` e senha `blue@blue` e **troque a senha**.
 
-Outros computadores da rede acessam `http://IP-DO-SERVIDOR:8080` (a rede do Windows deve estar como Privada ou Domínio).
+
+## Servidor separado e computador cliente
+
+O computador cliente (portaria) usa apenas o navegador: não instale o sistema nem o PostgreSQL nele.
+
+No **servidor**: instale como acima, defina um **IP fixo** e deixe a rede do Windows como Privada ou Domínio.
+
+No **cliente** (uma única vez):
+1. Abra `http://IP-DO-SERVIDOR:8080/certificado` e baixe o arquivo (ou copie por pendrive o arquivo
+   `C:\ProgramData\BlueVillage\certificado-bluevillage.crt` do servidor).
+2. Clique duas vezes > **Instalar Certificado** > **Máquina Local** > **Colocar todos os certificados no
+   repositório a seguir** > **Autoridades de Certificação Raiz Confiáveis**.
+3. Feche e abra o navegador e acesse `https://IP-DO-SERVIDOR:8443`.
+
+### Migrando do computador atual para o servidor
+1. No computador atual, baixe um backup.
+2. Instale o PostgreSQL e o sistema no servidor e restaure o backup.
+3. Digite novamente as senhas dos leitores faciais em Equipamentos.
+4. Desinstale o sistema do computador da portaria, para não haver dois servidores ativos.
 Configuração, log e backups ficam em `C:\ProgramData\BlueVillage`.
 
 ## Perfis
@@ -56,7 +74,8 @@ Zeros à esquerda e separadores do número da tag são ignorados.
   A chave fica em `secret.key`, protegida pela DPAPI do Windows e válida só neste computador.
   Ao restaurar um backup em **outro servidor**, digite novamente as senhas dos leitores.
 
-A comunicação é HTTP: use somente na rede interna, nunca exposta à internet.
+Na rede a interface usa HTTPS (porta 8443). Use somente na rede interna, nunca exposta à internet.
+A integração de equipamentos (`/api/integracao/`) também aceita HTTP.
 Fotos faciais são dados biométricos (LGPD): colete consentimento e restrinja o acesso.
 
 ## Desenvolvimento

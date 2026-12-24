@@ -15,6 +15,7 @@ import (
 // Config fica em %ProgramData%\BlueVillage\config.json no Windows.
 type Config struct {
 	Listen           string `json:"listen"`
+	ListenTLS        string `json:"listen_tls"` // HTTPS para os computadores da rede
 	DatabaseURL      string `json:"database_url"`
 	IntegrationToken string `json:"integration_token"`
 }
@@ -40,7 +41,7 @@ func randomHex(n int) string {
 }
 
 func loadConfig() (Config, error) {
-	c := Config{Listen: ":8080"}
+	c := Config{Listen: ":8080", ListenTLS: ":8443"}
 	if err := os.MkdirAll(dataDir(), 0o700); err != nil {
 		return c, err
 	}

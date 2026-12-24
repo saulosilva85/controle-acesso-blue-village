@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !ifndef VERSION
-  !define VERSION "1.6.0"
+  !define VERSION "1.7.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"
@@ -59,7 +59,7 @@ Section
   nsExec::ExecToLog 'sc config ${SVC} binPath= "\"$INSTDIR\bluevillage.exe\"" start= delayed-auto'
   nsExec::ExecToLog 'sc failure ${SVC} reset= 86400 actions= restart/5000/restart/10000/restart/60000'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="BlueVillage"'
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="BlueVillage" dir=in action=allow protocol=TCP localport=8080 profile=private,domain program="$INSTDIR\bluevillage.exe"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="BlueVillage" dir=in action=allow protocol=TCP localport=8080,8443 profile=private,domain program="$INSTDIR\bluevillage.exe"'
   nsExec::ExecToLog 'net start ${SVC}'
 
   WriteINIStr "$INSTDIR\Blue Village.url" "InternetShortcut" "URL" "http://localhost:8080"

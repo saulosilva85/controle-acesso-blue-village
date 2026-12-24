@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,31 @@ import (
 )
 
 var version = "dev"
+
+// startHTTPS atende os computadores da rede. Uma falha aqui não impede o uso local.
+func (a *App) startHTTPS(addr string, handler http.Handler) *http.Server {
+	conf, err := tlsConfig()
+	if err != nil {
+		log.Println("HTTPS indisponível:", err)
+		return nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Println("HTTPS indisponível:", err)
+		return nil
+	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	a.mu.Lock()
+	a.tlsPort = port
+	a.mu.Unlock()
+	srv := &http.Server{Handler: handler, TLSConfig: conf, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := srv.ServeTLS(ln, "", ""); !errors.Is(err, http.ErrServerClosed) {
+			log.Println("HTTPS:", err)
+		}
+	}()
+	return srv
+}
 
 // run inicia o servidor até o contexto ser cancelado.
 func run(ctx context.Context) error {
@@ -40,11 +66,15 @@ func run(ctx context.Context) error {
 	go app.autoBackup(ctx)
 	go app.runAntennas(ctx)
 	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(), ReadHeaderTimeout: 10 * time.Second}
+	secure := app.startHTTPS(cfg.ListenTLS, srv.Handler)
 	go func() {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(c)
+		if secure != nil {
+			_ = secure.Shutdown(c)
+		}
 	}()
 	log.Printf("Blue Village %s em http://localhost%s", version, cfg.Listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
