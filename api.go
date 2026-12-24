@@ -116,6 +116,25 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	return nil
 }
 
+func (a *App) deleteEmployee(w http.ResponseWriter, r *http.Request, u User) error {
+	id := pathID(r)
+	if id == u.ID {
+		return bad("Você não pode excluir o próprio usuário.")
+	}
+	var username string
+	if err := a.pool().QueryRow(r.Context(), "SELECT username FROM employees WHERE id=$1", id).Scan(&username); err != nil {
+		return httpError{404, "Funcionário não encontrado."}
+	}
+	if username == "admin" {
+		return bad("O usuário admin do sistema não pode ser excluído.")
+	}
+	if _, err := a.pool().Exec(r.Context(), "DELETE FROM employees WHERE id=$1", id); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
 func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct{ Current, New string }
 	if err := decode(r, &in); err != nil {
@@ -338,6 +357,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, adm, sup))
 	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, adm, sup))
 	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, adm, sup))
+	mux.HandleFunc("DELETE /api/employees/{id}", a.auth(a.deleteEmployee, adm))
 	mux.HandleFunc("GET /api/residents", a.auth(a.listResidents))
 	mux.HandleFunc("GET /api/residents/{id}/photo", a.auth(a.residentPhoto))
 	mux.HandleFunc("POST /api/residents", a.auth(a.saveResident))

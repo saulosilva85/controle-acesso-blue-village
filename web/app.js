@@ -381,7 +381,11 @@ async function pageEmployees(el) {
   ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); me = await api('GET', 'me'); toast('Funcionário salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, btn('Novo funcionário', () => edit({}))),
     table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, e.role, e.phone, e.active ? 'Ativo' : 'Inativo',
-      (me.role === 'admin' || e.role === 'porteiro') && btn('Editar', () => edit(e), 'alt')])));
+      h('div', null, (me.role === 'admin' || e.role === 'porteiro') && btn('Editar', () => edit(e), 'alt'),
+        me.role === 'admin' && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
+          if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema.', 'Excluir')) return;
+          await api('DELETE', 'employees/' + e.id); toast('Funcionário excluído.'); render();
+        }, 'danger'))])));
 }
 
 // ---------- equipamentos ----------
