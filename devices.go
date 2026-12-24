@@ -26,6 +26,11 @@ func (a *App) listDevices(w http.ResponseWriter, r *http.Request, _ User) error 
 	return a.queryJSON(w, r.Context(), "SELECT id,name,type,host,username,active FROM devices ORDER BY name")
 }
 
+// accessPoints lista os leitores faciais (só nome) para liberar ou bloquear moradores.
+func (a *App) accessPoints(w http.ResponseWriter, r *http.Request, _ User) error {
+	return a.queryJSON(w, r.Context(), "SELECT id,name FROM devices WHERE type<>'antena' ORDER BY name")
+}
+
 func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	var d Device
 	if err := decode(r, &d); err != nil {

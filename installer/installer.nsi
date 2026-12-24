@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !ifndef VERSION
-  !define VERSION "1.7.0"
+  !define VERSION "1.8.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"

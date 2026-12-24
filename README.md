@@ -51,6 +51,13 @@ Configuração, log e backups ficam em `C:\ProgramData\BlueVillage`.
 **Os drivers foram testados apenas com um simulador. Valide no equipamento real.**
 As passagens registradas pelos leitores faciais ainda não são importadas para o histórico.
 
+## Bloqueio por local
+
+No cadastro do morador, desmarque os leitores faciais em que ele não pode entrar (ex.: Academia).
+A face é removida do leitor; se ele estiver sem comunicação, o sistema tenta novamente a cada minuto.
+Um leitor novo nasce liberado para todos: faça os bloqueios antes de clicar em "Sincronizar moradores".
+Faces cadastradas diretamente no aparelho, fora do sistema, não são removidas por aqui.
+
 ## Antenas de tag veicular
 
 - **Antena com TCP** que envia o número da tag como texto, uma por linha: cadastre em Equipamentos como `IP:porta`.

@@ -177,11 +177,15 @@ type Resident struct {
 	Photo     string `json:"photo"` // JPEG em base64
 	Consent   bool   `json:"consent"`
 	Active    bool   `json:"active"`
+	// leitores faciais em que o morador NÃO pode entrar; ausente = não alterar
+	Blocked *[]int64 `json:"blocked"`
 }
 
 func (a *App) listResidents(w http.ResponseWriter, r *http.Request, _ User) error {
 	return a.queryJSON(w, r.Context(), `SELECT r.id,r.name,r.cpf,r.rg,r.phone,r.email,r.block,r.apartment,r.kind,r.notes,r.consent,r.active,
 	  r.photo<>'' AS has_photo,
+	  (SELECT coalesce(json_agg(b.device_id),'[]') FROM access_blocks b WHERE b.resident_id=r.id) AS blocked,
+	  (SELECT string_agg(d.name, ', ' ORDER BY d.name) FROM access_blocks b JOIN devices d ON d.id=b.device_id WHERE b.resident_id=r.id) AS blocked_names,
 	  (SELECT count(*) FROM vehicles v WHERE v.resident_id=r.id) AS vehicles,
 	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=r.id AND NOT s.ok) AS sync_error,
 	  (SELECT count(*) FROM sync_status s WHERE s.resident_id=r.id AND s.ok) AS synced
@@ -227,22 +231,38 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 		return bad("Para guardar a foto facial é preciso registrar o consentimento do morador (LGPD).")
 	}
 	args := []any{m.Name, m.CPF, m.RG, m.Phone, m.Email, m.Block, m.Apartment, m.Kind, m.Notes, m.Consent, m.Active, m.Photo}
-	var err error
+	// cadastro e bloqueios são gravados juntos, antes de qualquer envio aos leitores
+	tx, err := a.pool().Begin(r.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(r.Context())
 	if id == 0 {
-		err = a.pool().QueryRow(r.Context(), `INSERT INTO residents(name,cpf,rg,phone,email,block,apartment,kind,notes,consent,active,photo)
+		err = tx.QueryRow(r.Context(), `INSERT INTO residents(name,cpf,rg,phone,email,block,apartment,kind,notes,consent,active,photo)
 		  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, args...).Scan(&id)
 	} else {
 		photo := "$12"
 		if keepPhoto {
 			photo = "CASE WHEN $12='' THEN photo ELSE $12 END"
 		}
-		err = a.pool().QueryRow(r.Context(), `UPDATE residents SET name=$1,cpf=$2,rg=$3,phone=$4,email=$5,block=$6,apartment=$7,kind=$8,notes=$9,consent=$10,active=$11,photo=`+photo+`
+		err = tx.QueryRow(r.Context(), `UPDATE residents SET name=$1,cpf=$2,rg=$3,phone=$4,email=$5,block=$6,apartment=$7,kind=$8,notes=$9,consent=$10,active=$11,photo=`+photo+`
 		  WHERE id=$13 RETURNING id`, append(args, id)...).Scan(&id)
 	}
 	if err == pgx.ErrNoRows {
 		return httpError{404, "Morador não encontrado."}
 	}
 	if err != nil {
+		return err
+	}
+	if m.Blocked != nil {
+		if _, err := tx.Exec(r.Context(), "DELETE FROM access_blocks WHERE resident_id=$1", id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), "INSERT INTO access_blocks(resident_id,device_id) SELECT $1,id FROM devices WHERE id=ANY($2)", id, *m.Blocked); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	warnings := a.syncResident(r.Context(), id)
@@ -368,6 +388,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/vehicles/{id}", a.auth(a.saveVehicle))
 	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle))
 	mux.HandleFunc("GET /api/events", a.auth(a.listEvents))
+	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints))
 	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm, sup))
 	mux.HandleFunc("POST /api/devices", a.auth(a.saveDevice, adm))
 	mux.HandleFunc("PUT /api/devices/{id}", a.auth(a.saveDevice, adm))

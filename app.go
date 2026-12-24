@@ -45,7 +45,8 @@ type App struct {
 	fails    map[string][]time.Time
 	unknown  []UnknownRead
 	lastRead map[string]time.Time
-	tlsPort  string // preenchido quando o HTTPS está no ar
+	tlsPort  string     // preenchido quando o HTTPS está no ar
+	syncMu   sync.Mutex // um envio por vez, para um reenvio antigo não desfazer um bloqueio
 }
 
 func newApp(ctx context.Context, cfg Config) *App {

@@ -65,6 +65,7 @@ func run(ctx context.Context) error {
 	}
 	go app.autoBackup(ctx)
 	go app.runAntennas(ctx)
+	go app.runRetries(ctx)
 	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(), ReadHeaderTimeout: 10 * time.Second}
 	secure := app.startHTTPS(cfg.ListenTLS, srv.Handler)
 	go func() {

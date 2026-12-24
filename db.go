@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS devices (
   password TEXT NOT NULL DEFAULT '',
   active BOOLEAN NOT NULL DEFAULT TRUE
 );
+CREATE TABLE IF NOT EXISTS access_blocks (
+  resident_id BIGINT NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
+  device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  PRIMARY KEY (resident_id, device_id)
+);
 CREATE TABLE IF NOT EXISTS sync_status (
   resident_id BIGINT NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
   device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -82,7 +87,7 @@ CREATE INDEX IF NOT EXISTS events_at ON events (at DESC);
 `
 
 // Ordem respeita as chaves estrangeiras (usada no backup/restauração).
-var tables = []string{"employees", "residents", "vehicles", "devices", "sync_status", "events"}
+var tables = []string{"employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "events"}
 
 func buildDSN(host, port, user, pass, db string) string {
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=prefer"}

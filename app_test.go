@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -208,6 +209,61 @@ func TestSistema(t *testing.T) {
 		t.Fatal("restauração não recuperou o veículo")
 	}
 	req("POST", "/api/vehicles", map[string]any{"resident_id": 1, "plate": "XYZ1234", "model": "Gol", "tag": "55", "active": true}, 200)
+
+	// bloqueio por local: a academia remove a face, os outros leitores continuam recebendo
+	var gymMu sync.Mutex
+	gymCalls, gymOnline := []string{}, true
+	gym := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gymMu.Lock()
+		defer gymMu.Unlock()
+		if !gymOnline {
+			w.WriteHeader(500)
+			return
+		}
+		gymCalls = append(gymCalls, r.URL.Path+"?"+r.URL.Query().Get("action"))
+	}))
+	defer gym.Close()
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	req("POST", "/api/devices", map[string]any{"name": "Academia", "type": "intelbras", "host": gym.URL, "active": true}, 200)
+	var gymID int64
+	app.pool().QueryRow(ctx, "SELECT id FROM devices WHERE name='Academia'").Scan(&gymID)
+	gymSaw := func(what string) bool {
+		gymMu.Lock()
+		defer gymMu.Unlock()
+		return strings.Contains(strings.Join(gymCalls, " "), what)
+	}
+	resident["photo"], resident["blocked"] = "keep", []int64{gymID}
+	gymOnline = false // leitor desligado na hora do bloqueio
+	out = req("PUT", "/api/residents/1", resident, 200)
+	if !strings.Contains(string(out), "Academia") {
+		t.Fatalf("deveria avisar a falha: %s", out)
+	}
+	gymOnline = true
+	app.retryFailed(ctx)
+	if !gymSaw("AccessUser.cgi?removeMulti") || gymSaw("insertMulti") {
+		t.Fatalf("academia deveria apenas remover: %v", gymCalls)
+	}
+	list := string(req("GET", "/api/residents", nil, 200))
+	if !strings.Contains(list, `"blocked_names":"Academia"`) {
+		t.Fatalf("lista: %s", list)
+	}
+	req("POST", fmt.Sprintf("/api/devices/%d/sync", gymID), nil, 200)
+	if gymSaw("insertMulti") {
+		t.Fatal("sincronizar não pode liberar quem está bloqueado")
+	}
+	delete(resident, "blocked") // sem o campo, o bloqueio é mantido
+	req("PUT", "/api/residents/1", resident, 200)
+	withBlock := req("GET", "/api/backup", nil, 200)
+	resident["blocked"] = []int64{}
+	req("PUT", "/api/residents/1", resident, 200)
+	if !gymSaw("AccessFace.cgi?insertMulti") {
+		t.Fatal("ao liberar, a face deveria ser enviada")
+	}
+	req("POST", "/api/backup/restore", withBlock, 200)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	if !strings.Contains(string(req("GET", "/api/residents", nil, 200)), `"blocked_names":"Academia"`) {
+		t.Fatal("o backup deveria guardar o bloqueio")
+	}
 
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)

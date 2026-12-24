@@ -302,16 +302,19 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 
 // syncOne envia ou remove um morador em um leitor e registra o resultado.
 func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
+	a.syncMu.Lock()
+	defer a.syncMu.Unlock()
 	var name, photo string
-	var active bool
-	if err := a.pool().QueryRow(ctx, "SELECT name,photo,active FROM residents WHERE id=$1", id).Scan(&name, &photo, &active); err != nil {
+	var active, blocked bool
+	if err := a.pool().QueryRow(ctx, `SELECT name,photo,active,
+	  EXISTS(SELECT 1 FROM access_blocks WHERE resident_id=$1 AND device_id=$2) FROM residents WHERE id=$1`, id, d.ID).Scan(&name, &photo, &active, &blocked); err != nil {
 		return err
 	}
 	drv, err := driverFor(d)
 	if err != nil {
 		return err
 	}
-	enrolled := active && photo != ""
+	enrolled := active && photo != "" && !blocked
 	if enrolled {
 		var raw []byte
 		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
@@ -320,7 +323,8 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	} else {
 		var had bool
 		_ = a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sync_status WHERE resident_id=$1 AND device_id=$2)", id, d.ID).Scan(&had)
-		if !had {
+		// bloqueado: remove mesmo sem registro de envio anterior
+		if !had && !blocked {
 			return nil
 		}
 		err = drv.Remove(ctx, id)
@@ -380,6 +384,55 @@ func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
 		}
 	}
 	return failed
+}
+
+// retryFailed reenvia o que falhou (ex.: leitor desligado no momento de um bloqueio).
+func (a *App) retryFailed(ctx context.Context) {
+	a.restore.RLock()
+	defer a.restore.RUnlock()
+	if a.pool() == nil {
+		return
+	}
+	devs, err := a.faceDevices(ctx)
+	if err != nil {
+		return
+	}
+	for _, d := range devs {
+		rows, err := a.pool().Query(ctx, "SELECT resident_id FROM sync_status WHERE device_id=$1 AND NOT ok", d.ID)
+		if err != nil {
+			return
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		if len(ids) == 0 {
+			continue
+		}
+		if drv, err := driverFor(d); err != nil || drv.Test(ctx) != nil {
+			continue // ainda sem comunicação
+		}
+		for _, id := range ids {
+			if err := a.syncOne(ctx, d, id); err != nil {
+				log.Println("reenvio para", d.Name, err)
+			}
+		}
+	}
+}
+
+func (a *App) runRetries(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+			a.retryFailed(ctx)
+		}
+	}
 }
 
 // exportFaces gera fotos + planilha para importar em leitores sem integração direta.

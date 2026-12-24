@@ -10,7 +10,7 @@ function h(tag, props, ...kids) {
     else if (k in e) e[k] = v;
     else e.setAttribute(k, v);
   }
-  e.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  e.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false));
   return e;
 }
 let toastTimer;
@@ -268,8 +268,9 @@ function searchList(el, placeholder, newLabel, onNew, load) {
 async function pageResidents(el) {
   await searchList(el, 'Buscar por nome, CPF, bloco ou apartamento', 'Novo morador', () => residentModal({}), async q => {
     const l = await api('GET', 'residents?q=' + encodeURIComponent(q));
-    return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Facial', 'Situação', ''], l.map(r => [
+    return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Acesso', 'Facial', 'Situação', ''], l.map(r => [
       r.name, r.block, r.apartment, r.phone, String(r.vehicles),
+      r.blocked_names ? h('span', { className: 'no' }, 'Bloqueado: ' + r.blocked_names) : 'Todos',
       !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
         h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
       r.active ? 'Ativo' : h('span', { className: 'no' }, 'Inativo'),
@@ -315,6 +316,8 @@ async function residentModal(r) {
     const bmp = await createImageBitmap(f);
     photo = toJPEG(bmp, bmp.width, bmp.height); show(photo);
   });
+  const points = await api('GET', 'access-points');
+  const access = points.map(p => check(p.name, 'allow_' + p.id, !(r.blocked || []).includes(p.id)));
   modal(r.id ? 'Editar morador' : 'Novo morador', [
     h('div', { className: 'grid' },
       field('Nome completo', 'name', r.name, { required: true }), field('CPF', 'cpf', r.cpf), field('RG', 'rg', r.rg),
@@ -325,9 +328,12 @@ async function residentModal(r) {
     h('h2', null, 'Reconhecimento facial'), img, h('div', null, camera, snap,
       btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file.root,
     check('O morador (ou responsável) autorizou o uso da foto facial para controle de acesso (LGPD)', 'consent', r.consent),
+    h('h2', null, 'Locais liberados (reconhecimento facial)'),
+    points.length ? [h('p', { className: 'muted' }, 'Desmarque os locais em que este morador NÃO pode entrar. Ex.: academia para crianças.'), access]
+      : h('p', { className: 'muted' }, 'Nenhum leitor facial cadastrado em Equipamentos.'),
     check('Cadastro ativo (desmarque para bloquear o acesso)', 'active', r.id ? r.active : true),
   ], async f => {
-    const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, photo });
+    const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, photo, blocked: points.filter(p => !f['allow_' + p.id]).map(p => p.id) });
     if (res.warnings.length) toast('Salvo, mas houve falha no leitor facial: ' + res.warnings.join('; '), true);
     else toast('Morador salvo.');
     setTimeout(render, 0);
