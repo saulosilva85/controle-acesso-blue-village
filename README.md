@@ -36,7 +36,7 @@ Configuração, log e backups ficam em `C:\ProgramData\BlueVillage`.
 | Perfil | Permissões |
 |---|---|
 | Porteiro | Portaria, moradores, veículos e histórico de acessos |
-| Supervisor | os mesmos módulos, podendo também excluir moradores |
+| Supervisor | os mesmos módulos, excluir moradores e cadastrar/editar porteiros |
 | Administrador | acesso total: funcionários, equipamentos e backup |
 
 ## Leitores faciais

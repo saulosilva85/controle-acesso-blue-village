@@ -145,7 +145,7 @@ async function start() {
 // ---------- layout ----------
 const pages = {
   portaria: ['Portaria', pagePortaria], moradores: ['Moradores', pageResidents], veiculos: ['Veículos', pageVehicles],
-  acessos: ['Histórico de acessos', pageEvents], funcionarios: ['Funcionários', pageEmployees, ['admin']],
+  acessos: ['Histórico de acessos', pageEvents], funcionarios: ['Funcionários', pageEmployees, ['admin', 'supervisor']],
   equipamentos: ['Equipamentos', pageDevices, ['admin']], backup: ['Backup', pageBackup, ['admin']],
 };
 let seq = 0;
@@ -382,7 +382,7 @@ async function vehicleModal(v) {
 // ---------- funcionários ----------
 async function pageEmployees(el) {
   const l = await api('GET', 'employees');
-  const roles = [['porteiro', 'Porteiro'], ['supervisor', 'Supervisor'], ['admin', 'Administrador']];
+  const roles = me.role === 'admin' ? [['porteiro', 'Porteiro'], ['supervisor', 'Supervisor'], ['admin', 'Administrador']] : [['porteiro', 'Porteiro']];
   const edit = e => modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
     h('div', { className: 'grid' }, field('Nome', 'name', e.name, { required: true }), field('CPF', 'cpf', e.cpf), field('Telefone', 'phone', e.phone),
       field('Usuário de acesso', 'username', e.username, { required: true }),
@@ -392,8 +392,8 @@ async function pageEmployees(el) {
   ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); me = await api('GET', 'me'); toast('Funcionário salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, btn('Novo funcionário', () => edit({}))),
     table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, e.role, e.phone, e.active ? 'Ativo' : 'Inativo',
-      h('div', null, btn('Editar', () => edit(e), 'alt'),
-        e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
+      h('div', null, (me.role === 'admin' || e.role === 'porteiro') && btn('Editar', () => edit(e), 'alt'),
+        me.role === 'admin' && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
           if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema.', 'Excluir')) return;
           await api('DELETE', 'employees/' + e.id); toast('Funcionário excluído.'); render();
         }, 'danger'))])));
