@@ -57,10 +57,54 @@ const table = (cols, rows) => h('div', { className: 'card' }, rows.length
   : h('span', { className: 'muted' }, 'Nenhum registro.'));
 const stopCamera = () => { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
 
+// ---------- componentes próprios (substituem as janelas e avisos do navegador) ----------
+// confirmação do sistema; devolve true somente se o usuário clicar no botão de confirmar
+function confirmBox(title, message, okText) {
+  return new Promise(resolve => {
+    let ok = false;
+    const d = h('dialog', { className: 'confirm' });
+    const cancel = h('button', { type: 'button', className: 'btn alt', onclick: () => d.close() }, 'Cancelar');
+    d.append(h('h1', null, title), h('p', null, message), h('div', { className: 'actions' }, cancel,
+      h('button', { type: 'button', className: 'btn danger', onclick: () => { ok = true; d.close(); } }, okText)));
+    d.addEventListener('close', () => { document.body.append(document.getElementById('toast')); d.remove(); resolve(ok); });
+    document.body.append(d);
+    d.showModal();
+    cancel.focus();
+  });
+}
+// valida o formulário e mostra o erro abaixo do campo
+function validate(form) {
+  form.querySelectorAll('.field-error').forEach(e => e.remove());
+  let first = null;
+  for (const el of form.querySelectorAll('input,select')) {
+    el.removeAttribute('aria-invalid');
+    const v = el.validity;
+    if (v.valid) continue;
+    const msg = v.valueMissing ? 'Preencha este campo.' : v.typeMismatch ? 'Informe um e-mail válido.' :
+      v.tooShort ? 'Use pelo menos ' + el.minLength + ' caracteres.' : 'Valor inválido.';
+    el.setAttribute('aria-invalid', 'true');
+    el.after(h('small', { className: 'field-error', role: 'alert' }, msg));
+    el.addEventListener('input', () => { el.removeAttribute('aria-invalid'); if (el.nextSibling?.className === 'field-error') el.nextSibling.remove(); }, { once: true });
+    first ||= el;
+  }
+  if (first) first.focus();
+  return !first;
+}
+// botão "Escolher arquivo" do próprio sistema
+function filePicker(text, accept, onchange) {
+  const name = h('span', { className: 'muted' }, 'Nenhum arquivo escolhido');
+  const input = h('input', { type: 'file', accept, className: 'hidden', onchange: run(async ev => {
+    name.textContent = input.files[0] ? input.files[0].name : 'Nenhum arquivo escolhido';
+    if (onchange) await onchange(ev);
+  }) });
+  const root = h('div', { className: 'file' }, h('button', { type: 'button', className: 'btn alt', onclick: () => input.click() }, text), name, input);
+  return { root, input };
+}
+
 function modal(title, content, onsave) {
   const d = h('dialog', null);
   const close = () => d.close();
-  d.append(h('h1', null, title), h('form', { onsubmit: run(async ev => { await onsave(formData(ev.target)); close(); }) },
+  d.append(h('h1', null, title), h('form', { noValidate: true, onsubmit: run(async ev => { if (!validate(ev.target)) return; await onsave(formData(ev.target)); close(); }) },
     content, h('p', null, h('button', { className: 'btn' }, 'Salvar'), h('button', { type: 'button', className: 'btn alt', onclick: close }, 'Cancelar'))));
   d.addEventListener('close', () => { stopCamera(); document.body.append(document.getElementById('toast')); d.remove(); });
   document.body.append(d);
@@ -70,7 +114,7 @@ function modal(title, content, onsave) {
 // ---------- telas de entrada ----------
 function box(title, fields, label, submit) {
   clearInterval(timer);
-  $root.replaceChildren(h('div', { className: 'center' }, h('form', { className: 'box', onsubmit: run(async ev => submit(formData(ev.target))) },
+  $root.replaceChildren(h('div', { className: 'center' }, h('form', { className: 'box', noValidate: true, onsubmit: run(async ev => { if (validate(ev.target)) await submit(formData(ev.target)); }) },
     h('img', { src: 'logo.png', alt: 'Blue Village Residence' }), h('h1', null, title), fields,
     label && h('p', null, h('button', { className: 'btn' }, label)))));
 }
@@ -160,7 +204,7 @@ function datePicker(onChange) {
     label.textContent = value ? new Date(value + 'T00:00').toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'long', year: 'numeric' }) : 'Todas as datas';
   }
   const pick = v => { value = v; update(); close(); field.focus(); run(() => onChange(v))(); };
-  const button = (text, cls, title, onclick, disabled) => h('button', { type: 'button', className: cls, title, disabled, onclick }, text);
+  const button = (text, cls, description, onclick, disabled) => h('button', { type: 'button', className: cls, disabled, onclick, ...(description && { 'aria-label': description }) }, text);
   function draw() {
     const y = view.getFullYear(), m = view.getMonth(), now = new Date(), today = iso(now);
     const move = months => () => { view = new Date(y, m + months, 1); draw(); };
@@ -226,12 +270,12 @@ async function pageResidents(el) {
     const l = await api('GET', 'residents?q=' + encodeURIComponent(q));
     return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Facial', 'Situação', ''], l.map(r => [
       r.name, r.block, r.apartment, r.phone, String(r.vehicles),
-      !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('span', { className: 'no', title: r.sync_error }, 'erro no leitor') :
+      !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
         h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
       r.active ? 'Ativo' : h('span', { className: 'no' }, 'Inativo'),
       h('div', null, btn('Editar', () => residentModal(r), 'alt'), btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
         me.role !== 'porteiro' && btn('Excluir', async () => {
-          if (!confirm('Excluir ' + r.name + ' e os veículos vinculados?')) return;
+          if (!await confirmBox('Excluir morador', 'Excluir ' + r.name + ' e os veículos vinculados? Esta ação não pode ser desfeita.', 'Excluir')) return;
           try { await api('DELETE', 'residents/' + r.id); toast('Morador excluído.'); } finally { render(); }
         }, 'danger'))]));
   });
@@ -265,12 +309,12 @@ async function residentModal(r) {
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
     video.srcObject = stream; video.classList.remove('hidden'); snap.classList.remove('hidden');
   }, 'alt');
-  const file = h('input', { type: 'file', accept: 'image/*', onchange: run(async ev => {
+  const file = filePicker('Enviar foto', 'image/*', async ev => {
     const f = ev.target.files[0];
     if (!f) return;
     const bmp = await createImageBitmap(f);
     photo = toJPEG(bmp, bmp.width, bmp.height); show(photo);
-  }) });
+  });
   modal(r.id ? 'Editar morador' : 'Novo morador', [
     h('div', { className: 'grid' },
       field('Nome completo', 'name', r.name, { required: true }), field('CPF', 'cpf', r.cpf), field('RG', 'rg', r.rg),
@@ -279,7 +323,7 @@ async function residentModal(r) {
       select('Vínculo', 'kind', r.kind, [['proprietario', 'Proprietário'], ['inquilino', 'Inquilino'], ['dependente', 'Dependente']])),
     field('Observações', 'notes', r.notes),
     h('h2', null, 'Reconhecimento facial'), img, h('div', null, camera, snap,
-      btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file,
+      btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file.root,
     check('O morador (ou responsável) autorizou o uso da foto facial para controle de acesso (LGPD)', 'consent', r.consent),
     check('Cadastro ativo (desmarque para bloquear o acesso)', 'active', r.id ? r.active : true),
   ], async f => {
@@ -298,7 +342,7 @@ async function pageVehicles(el) {
       v.plate, v.model, v.color, v.tag, v.resident, v.block + ' / ' + v.apartment,
       v.active ? 'Ativo' : h('span', { className: 'no' }, 'Bloqueado'),
       h('div', null, btn('Editar', () => vehicleModal(v), 'alt'), btn('Excluir', async () => {
-        if (!confirm('Excluir o veículo ' + v.plate + '?')) return;
+        if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '?', 'Excluir')) return;
         await api('DELETE', 'vehicles/' + v.id); render();
       }, 'danger'))]));
   });
@@ -361,7 +405,7 @@ async function pageDevices(el) {
         }, 'alt'),
         admin && btn('Editar', () => edit(d), 'alt'),
         admin && btn('Excluir', async () => {
-          if (!confirm('Excluir ' + d.name + '? As pessoas já gravadas no leitor NÃO são apagadas. Para isso, desative os moradores antes.')) return;
+          if (!await confirmBox('Excluir equipamento', 'Excluir ' + d.name + '? As pessoas já gravadas no leitor NÃO são apagadas. Para isso, desative os moradores antes.', 'Excluir')) return;
           await api('DELETE', 'devices/' + d.id); render();
         }, 'danger'))])));
   if (admin) {
@@ -379,13 +423,14 @@ async function pageBackup(el) {
       h('code', null, 'C:\\ProgramData\\BlueVillage\\backups'), '.'),
     btn('Baixar backup agora', () => location.href = '/api/backup')));
   if (me.role !== 'admin') return;
-  const file = h('input', { type: 'file', accept: '.zip' });
+  const file = filePicker('Escolher arquivo', '.zip');
   el.append(h('div', { className: 'card' }, h('h2', null, 'Restaurar backup'),
-    h('p', { className: 'no' }, 'Atenção: todos os dados atuais serão substituídos pelos do arquivo.'), file,
+    h('p', { className: 'no' }, 'Atenção: todos os dados atuais serão substituídos pelos do arquivo.'), file.root,
     btn('Restaurar', async () => {
-      if (!file.files[0]) throw new Error('Escolha o arquivo de backup.');
-      if (!confirm('Confirma a restauração? Os dados atuais serão substituídos.')) return;
-      await api('POST', 'backup/restore', file.files[0], true);
+      const backup = file.input.files[0];
+      if (!backup) throw new Error('Escolha o arquivo de backup.');
+      if (!await confirmBox('Restaurar backup', 'Os dados atuais serão substituídos pelos do arquivo ' + backup.name + '.', 'Restaurar')) return;
+      await api('POST', 'backup/restore', backup, true);
       toast('Backup restaurado. Entre novamente e sincronize os leitores faciais.'); me = null; showLogin();
     }, 'danger')));
 }

@@ -69,3 +69,8 @@ code{background:var(--field);padding:2px 6px;border-radius:4px;word-break:break-
 .cal .cal-foot button{color:var(--title);font-weight:600;font-size:13px;padding:6px 8px}
 .cal-head select:first-of-type{flex:1;min-width:0}
 .cal-head select+select{width:82px;flex:none}
+dialog.confirm{width:min(440px,92vw);border-radius:14px}
+dialog.confirm .actions{display:flex;justify-content:flex-end;gap:4px;margin-top:20px}
+.field-error{display:block;color:var(--red);font-size:12px;margin-top:3px}
+input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--red)}
+.file{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0}
