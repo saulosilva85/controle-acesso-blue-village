@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e na portaria (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.16.0**
+Versão atual: **1.17.0**
 
 > **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
 > Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
@@ -24,8 +24,8 @@ Versão atual: **1.16.0**
 - Windows 64 bits no servidor.
 - PostgreSQL 14 ou superior instalado no servidor.
 - Servidor, faciais e antenas na mesma rede interna, de preferência com IP fixo.
-- Microsoft Edge WebView2 Runtime em cada computador com o aplicativo (já vem no Windows 11 e na maioria dos Windows 10; no
-  Windows Server pode ser preciso instalar pelo site da Microsoft).
+- Microsoft Edge WebView2 Runtime em cada computador com o aplicativo (já vem no Windows 11 e na maioria dos Windows 10). Se faltar, o
+  instalador baixa e instala automaticamente, o que exige internet nesse momento.
 
 ## Instalação
 
@@ -167,7 +167,7 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 
 | Problema | O que verificar |
 |---|---|
-| Aviso sobre o WebView2 | Instalar o Microsoft Edge WebView2 Runtime |
+| Aviso sobre o WebView2 | Conectar à internet e executar o instalador de novo |
 | A janela ou a página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
 | "Sem conexão com o banco de dados" | Serviço do PostgreSQL iniciado |
 | Outro computador não acessa | IP do servidor, rede Privada ou Domínio, portas 8080 e 8443 |

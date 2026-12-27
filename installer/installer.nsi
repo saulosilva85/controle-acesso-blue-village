@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 !include "nsDialogs.nsh"
 !ifndef VERSION
-  !define VERSION "1.16.0"
+  !define VERSION "1.17.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"
@@ -26,6 +26,7 @@ Page custom ModePage ModeLeave
 !define SVC "BlueVillageAcesso"
 !define APP "BlueVillageApp.exe"
 !define SHORTCUT "Blue Village - Controle de acesso"
+!define WV2 "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlueVillage"
 
 Var Mode    ; "servidor" ou "cliente"
@@ -42,6 +43,34 @@ Function .onInit
   ReadRegStr $Mode HKLM "${UNKEY}" "Modo"
   ${If} $Mode != "cliente"
     StrCpy $Mode "servidor"
+  ${EndIf}
+FunctionEnd
+
+; Instala o componente que desenha a janela do sistema, se o Windows não o tiver.
+; Baixa o instalador oficial da Microsoft e só o executa se a assinatura for dela.
+Function EnsureWebView2
+  ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\${WV2}" "pv"
+  ${If} $0 != ""
+  ${AndIf} $0 != "0.0.0.0"
+    Return
+  ${EndIf}
+  DetailPrint "Instalando o Microsoft Edge WebView2 (precisa de internet, pode levar alguns minutos)..."
+  InitPluginsDir
+  FileOpen $1 "$PLUGINSDIR\webview2.ps1" w
+  FileWrite $1 "$$ErrorActionPreference = 'Stop'$\r$\n"
+  FileWrite $1 "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12$\r$\n"
+  FileWrite $1 "$$f = Join-Path $$PSScriptRoot 'MicrosoftEdgeWebview2Setup.exe'$\r$\n"
+  FileWrite $1 "(New-Object Net.WebClient).DownloadFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', $$f)$\r$\n"
+  FileWrite $1 "$$s = Get-AuthenticodeSignature $$f$\r$\n"
+  FileWrite $1 "if ($$s.Status -ne 'Valid' -or $$s.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { exit 2 }$\r$\n"
+  FileWrite $1 "exit (Start-Process $$f -ArgumentList '/silent','/install' -Wait -PassThru).ExitCode$\r$\n"
+  FileClose $1
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\webview2.ps1"'
+  Pop $0
+  ReadRegStr $1 HKLM "SOFTWARE\WOW6432Node\${WV2}" "pv"
+  ${If} $1 == ""
+  ${OrIf} $1 == "0.0.0.0"
+    MessageBox MB_ICONEXCLAMATION "Não foi possível instalar o Microsoft Edge WebView2 (código $0).$\r$\n$\r$\nVerifique a internet e execute este instalador de novo, ou baixe o WebView2 Runtime no site da Microsoft." /SD IDOK
   ${EndIf}
 FunctionEnd
 
@@ -95,6 +124,7 @@ Section
   File "..\dist\${APP}"
   File "icon.ico"
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="BlueVillage"'
+  Call EnsureWebView2
 
   ${If} $Mode == "cliente"
     nsExec::ExecToLog 'sc delete ${SVC}'
