@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor (e pelo navegador nos outros computadores) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.14.0**
+Versão atual: **1.15.0**
 
 > **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
 > Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
@@ -137,7 +137,7 @@ Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são r
 
 ## Backup
 
-- O backup é **manual**, em **Backup > Baixar backup agora**. Faça com frequência e guarde fora do servidor.
+- O backup é **manual**, em **Backup > Baixar backup agora**, escolhendo a pasta onde salvar. Faça com frequência e guarde fora do servidor.
 - O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, equipamentos, bloqueios e histórico.
 - **Não inclui** a configuração do banco, a chave de criptografia nem o certificado.
 - Antes de cada restauração o sistema guarda uma cópia do estado atual em

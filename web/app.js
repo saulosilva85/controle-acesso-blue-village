@@ -124,6 +124,44 @@ function modal(title, content, onsave) {
   d.showModal();
 }
 
+// Salva um arquivo do servidor na pasta que o usuário escolher ("Salvar como").
+async function saveFile(url, name) {
+  let handle = null;
+  if (window.showSaveFilePicker) {
+    const ext = name.slice(name.lastIndexOf('.'));
+    const mime = ext === '.zip' ? 'application/zip' : 'application/x-x509-ca-cert';
+    try {
+      handle = await showSaveFilePicker({ suggestedName: name, types: [{ accept: { [mime]: [ext] } }] });
+    } catch (e) {
+      if (e.name === 'AbortError') return; // o usuário cancelou
+      throw new Error('Não foi possível abrir a janela para salvar: ' + e.message);
+    }
+  }
+  try {
+    const r = await fetch(url);
+    if (!r.ok) {
+      if (r.status === 401) { me = null; showLogin(); }
+      throw new Error((await r.json().catch(() => ({}))).error || 'Erro ' + r.status);
+    }
+    const data = await r.blob();
+    if (handle) {
+      const out = await handle.createWritable();
+      await out.write(data);
+      await out.close();
+      toast('Arquivo salvo: ' + handle.name);
+    } else { // navegador sem "Salvar como": vai para a pasta Downloads
+      const a = h('a', { href: URL.createObjectURL(data), download: name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+  } catch (e) {
+    // não deixa um arquivo vazio que pareça um backup válido
+    if (handle && handle.remove && (await handle.getFile().catch(() => null))?.size === 0) await handle.remove().catch(() => {});
+    throw e;
+  }
+}
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return iso(d) + '-' + p(d.getHours()) + p(d.getMinutes()); };
+
 // ---------- telas de entrada ----------
 function box(title, fields, label, submit) {
   clearInterval(timer);
@@ -424,7 +462,7 @@ async function pageDevices(el) {
     check('Ativo', 'active', d.id ? d.active : true),
   ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),
-    btn('Exportar fotos e planilha (outros leitores)', () => location.href = '/api/export/faces', 'alt')),
+    btn('Exportar fotos e planilha (outros leitores)', () => saveFile('/api/export/faces', 'faces-bluevillage.zip'), 'alt')),
     table(['Nome', 'Tipo', 'Endereço', 'Situação', ''], l.map(d => [d.name, (deviceTypes.find(t => t[0] === d.type) || [0, d.type])[1], d.host, d.active ? 'Ativo' : 'Inativo',
       h('div', null,
         btn('Testar', async () => { await api('POST', 'devices/' + d.id + '/test'); toast('Comunicação OK.'); }, 'alt'),
@@ -441,7 +479,7 @@ async function pageDevices(el) {
     el.append(h('div', { className: 'card' }, h('h2', null, 'Acesso por outros computadores'),
       urls.length ? [h('p', null, 'No computador da portaria, abra um destes endereços:'), urls.map(u => h('p', null, h('code', null, u))),
         h('p', null, 'Antes, instale nele o certificado do servidor (uma única vez).'),
-        btn('Baixar certificado', () => location.href = '/certificado', 'alt')]
+        btn('Baixar certificado', () => saveFile('/certificado', 'certificado-bluevillage.crt'), 'alt')]
         : h('p', { className: 'muted' }, 'Acesso pela rede indisponível. Verifique a conexão do servidor e o arquivo de log.')));
     const { token } = await api('GET', 'integration');
     el.append(h('div', { className: 'card' }, h('h2', null, 'Integração com controladoras e outros sistemas'),
@@ -454,7 +492,7 @@ async function pageDevices(el) {
 async function pageBackup(el) {
   el.append(h('div', { className: 'card' }, h('h2', null, 'Fazer backup'),
     h('p', null, 'Gera um arquivo .zip com todos os dados e fotos. Guarde-o em local seguro, fora deste servidor. O backup é manual: faça-o com frequência.'),
-    btn('Baixar backup agora', () => location.href = '/api/backup')));
+    btn('Baixar backup agora', () => saveFile('/api/backup', 'backup-bluevillage-' + stamp() + '.zip'))));
   if (me.role !== 'admin') return;
   const file = filePicker('Escolher arquivo', '.zip');
   el.append(h('div', { className: 'card' }, h('h2', null, 'Restaurar backup'),
