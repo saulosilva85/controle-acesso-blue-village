@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e na portaria (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.16.0**
+Versão atual: **1.16.1**
 
 > **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
 > Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
@@ -58,9 +58,9 @@ continua atendendo as antenas e os leitores. O endereço http://localhost:8080 t
 
 No **servidor**: instale como acima, defina um IP fixo e deixe a rede do Windows como Privada ou Domínio.
 
-No **computador da portaria**:
+No **computador cliente**:
 
-1. Execute o mesmo `BlueVillage-Setup.exe` e escolha **Computador da portaria**.
+1. Execute o mesmo `BlueVillage-Setup.exe` e escolha **Computador Cliente**.
 2. Abra o sistema e informe o IP do servidor.
 3. Compare o código mostrado com o do servidor (menu **Equipamentos**), confirme e responda **Sim** ao
    Windows para instalar o certificado. Isso é feito uma única vez por usuário do Windows.
@@ -80,7 +80,7 @@ Acesse pelo IP ou pelo nome do computador servidor. Outros nomes são recusados.
 1. No computador atual, baixe um backup.
 2. Instale o PostgreSQL e o sistema no servidor novo e restaure o backup.
 3. Digite novamente as senhas em cada equipamento.
-4. No computador antigo, execute o instalador e escolha **Computador da portaria** (ou desinstale),
+4. No computador antigo, execute o instalador e escolha **Computador Cliente** (ou desinstale),
    para não haver dois servidores ativos. Informe nele o IP do servidor novo.
 
 ## Perfis

@@ -477,7 +477,7 @@ async function pageDevices(el) {
   if (admin) {
     const { urls, code } = await api('GET', 'network');
     el.append(h('div', { className: 'card' }, h('h2', null, 'Acesso por outros computadores'),
-      urls.length ? [h('p', null, 'No computador da portaria, execute o instalador, escolha "Computador da portaria" e informe o IP deste servidor:'),
+      urls.length ? [h('p', null, 'No computador da portaria, execute o instalador, escolha "Computador Cliente" e informe o IP deste servidor:'),
         urls.map(u => h('p', null, h('code', null, u))),
         h('p', null, 'Código de conferência: ', h('code', null, code)),
         h('p', { className: 'muted' }, 'Para acessar por um navegador em vez do aplicativo, instale antes o certificado.'),

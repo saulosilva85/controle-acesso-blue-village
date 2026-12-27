@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 !include "nsDialogs.nsh"
 !ifndef VERSION
-  !define VERSION "1.16.0"
+  !define VERSION "1.16.1"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"
@@ -11,7 +11,7 @@ InstallDir "$PROGRAMFILES64\BlueVillage"
 RequestExecutionLevel admin
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
-!define MUI_WELCOMEPAGE_TEXT "Este assistente instala o sistema de Controle de Acesso do Blue Village Residence.$\r$\n$\r$\nNo computador SERVIDOR, instale antes o PostgreSQL e anote a senha do usuário postgres. O computador da portaria não precisa de banco de dados."
+!define MUI_WELCOMEPAGE_TEXT "Este assistente instala o sistema de Controle de Acesso do Blue Village Residence.$\r$\n$\r$\nNo computador SERVIDOR, instale antes o PostgreSQL e anote a senha do usuário postgres. O computador cliente não precisa de banco de dados."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir o sistema"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenApp
@@ -49,11 +49,11 @@ Function ModePage
   !insertmacro MUI_HEADER_TEXT "Tipo de computador" "Como este computador será usado?"
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateRadioButton} 0 10u 100% 12u "Servidor (guarda o banco de dados e fala com as antenas e faciais)"
+  ${NSD_CreateRadioButton} 0 10u 100% 12u "Servidor (Guarda o banco de dados e fala com as antenas e faciais)"
   Pop $RadioServer
   ${NSD_CreateLabel} 12u 24u 95% 20u "Também é a opção quando a portaria usa um único computador."
   Pop $0
-  ${NSD_CreateRadioButton} 0 54u 100% 12u "Computador da portaria (acessa o servidor pela rede)"
+  ${NSD_CreateRadioButton} 0 54u 100% 12u "Computador Cliente (acessa o servidor pela rede)"
   Pop $RadioClient
   ${NSD_CreateLabel} 12u 68u 95% 20u "Ao abrir o sistema, informe o IP do servidor. Não precisa de PostgreSQL."
   Pop $0
