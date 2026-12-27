@@ -1,12 +1,13 @@
 # Blue Village Residence - Controle de Acesso
 
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
-abre em janela própria no servidor e na portaria (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
+abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
 Versão atual: **1.16.1**
 
-> **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
-> Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
+> **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
+> eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do
+> condomínio (os testes automáticos usam aparelhos simulados). Siga o [roteiro de testes](#roteiro-de-testes)
 > e use em paralelo com o controle atual antes de depender dele.
 
 ## Funcionalidades
@@ -19,69 +20,96 @@ Versão atual: **1.16.1**
 - **Equipamentos:** leitores faciais, antenas, endereços de rede e integração.
 - **Backup:** baixar e restaurar.
 
+## Funciona sem internet
+
+O sistema funciona **só com a rede local**: telas, banco de dados, faciais, antenas e backup não dependem
+da internet. Ela só é usada para baixar o que for instalar (PostgreSQL, o sistema e, se faltar, o WebView2).
+Mantenha a data e a hora dos computadores e aparelhos corretas.
+
 ## Requisitos
 
-- Windows 64 bits no servidor.
-- PostgreSQL 14 ou superior instalado no servidor.
-- Servidor, faciais e antenas na mesma rede interna, de preferência com IP fixo.
-- Microsoft Edge WebView2 Runtime em cada computador com o aplicativo (já vem no Windows 11 e na maioria dos Windows 10; no
-  Windows Server pode ser preciso instalar pelo site da Microsoft).
+| | Servidor | Computador Cliente |
+|---|---|---|
+| Windows 64 bits | sim | sim |
+| PostgreSQL 14 ou superior | sim | não |
+| Microsoft Edge WebView2 Runtime | sim | sim |
+
+- O **WebView2** já vem no Windows 11. A maioria dos Windows 10 também o tem; se faltar (ou no Windows
+  Server), baixe no site da Microsoft o **Evergreen Bootstrapper**, ou o **Evergreen Standalone Installer**
+  para computador sem internet.
+- Servidor, clientes, faciais e antenas na mesma rede interna. Use IP fixo no servidor e nos aparelhos.
 
 ## Instalação
 
+### Servidor
+
 1. Instale o PostgreSQL (https://www.postgresql.org/download/windows/) e anote a senha do usuário `postgres`.
-2. Execute `BlueVillage-Setup.exe` como administrador.
+2. Execute `BlueVillage-Setup.exe` como administrador e escolha **Servidor**.
 3. No próprio servidor, abra o atalho **Blue Village - Controle de acesso** e
    informe os dados do PostgreSQL. O banco é criado automaticamente.
 4. Entre com o usuário `admin` e a senha `blue@blue` e **troque a senha**.
 
 A senha padrão só é aceita no próprio servidor. Pela rede, o acesso com ela é recusado.
 
+Para atender computadores clientes, defina um IP fixo e deixe a rede do Windows como **Privada** ou
+**Domínio** (em rede Pública o firewall bloqueia o acesso).
+
+### Computador Cliente
+
+Só é necessário se houver um computador separado do servidor. Ele não precisa de PostgreSQL.
+
+1. Confira se o WebView2 está instalado (ver [Requisitos](#requisitos)).
+2. Execute o mesmo `BlueVillage-Setup.exe` e escolha **Computador Cliente**.
+3. Abra o sistema e informe o IP do servidor.
+4. Compare o código mostrado com o do servidor (menu **Equipamentos**), confirme e responda **Sim** ao
+   Windows para instalar o certificado.
+
+Não é preciso baixar o certificado manualmente. Para mudar o IP depois: menu Iniciar > Blue Village >
+**Configurar servidor**. O endereço também é pedido quando o servidor não responde.
+
 ### Atualização
 
 1. Baixe um backup no menu **Backup**.
-2. Execute o instalador novo por cima da versão atual.
+2. Execute o instalador novo por cima da versão atual, no servidor e depois nos clientes. O tipo de
+   computador já vem marcado.
 
-O banco de dados e a configuração são mantidos.
+O banco de dados, a configuração e o certificado são mantidos.
 
 ### Desinstalação
 
 Use "Aplicativos instalados" do Windows. O banco de dados, a configuração e os arquivos em
 `C:\ProgramData\BlueVillage` são preservados.
 
-## Uso em um computador ou em rede
+## Uso em rede
 
-**Um computador só:** instale nele e abra o atalho. Fechar a janela não para o sistema: o serviço
-continua atendendo as antenas e os leitores. O endereço http://localhost:8080 também funciona no navegador.
+- **Um computador só:** instale como Servidor. O endereço http://localhost:8080 também funciona no navegador.
+- **Servidor e cliente:** o cliente fala apenas com o servidor; só o servidor acessa o banco de dados.
+- Fechar a janela não para o sistema: o serviço continua atendendo as antenas e os leitores. O servidor
+  precisa ficar ligado para os clientes funcionarem.
+- Acesse pelo IP ou pelo nome do computador servidor. Outros nomes são recusados.
 
-**Servidor separado:** o computador da portaria (cliente) recebe só o aplicativo, sem PostgreSQL.
+### Certificado e código de conferência
 
-No **servidor**: instale como acima, defina um IP fixo e deixe a rede do Windows como Privada ou Domínio.
+O certificado protege senhas e dados na rede. Cada servidor gera o seu na primeira execução, e o
+**código de conferência** o identifica.
 
-No **computador cliente**:
+- Atualizar ou reinstalar no mesmo computador mantém o código.
+- Um **servidor novo gera outro código**. Nos clientes, conecte novamente e confira o código novo.
+- Trocar o **nome** do computador servidor também gera um novo. Trocar o IP não.
+- A instalação no cliente é feita uma vez para cada usuário do Windows.
 
-1. Execute o mesmo `BlueVillage-Setup.exe` e escolha **Computador Cliente**.
-2. Abra o sistema e informe o IP do servidor.
-3. Compare o código mostrado com o do servidor (menu **Equipamentos**), confirme e responda **Sim** ao
-   Windows para instalar o certificado. Isso é feito uma única vez por usuário do Windows.
-
-Para mudar o IP depois: menu Iniciar > Blue Village > **Configurar servidor**. O endereço também é
-pedido automaticamente quando o servidor não responde. O computador da portaria não acessa o banco de
-dados diretamente: ele fala apenas com o servidor.
-
-**Pelo navegador** (opcional, em qualquer computador da rede): baixe o certificado em
+**Pelo navegador** (opcional, sem o aplicativo): baixe o certificado em
 `http://IP-DO-SERVIDOR:8080/certificado`, instale em **Autoridades de Certificação Raiz Confiáveis**
 e acesse `https://IP-DO-SERVIDOR:8443`.
 
-Acesse pelo IP ou pelo nome do computador servidor. Outros nomes são recusados.
-
 ### Migração para um servidor novo
 
-1. No computador atual, baixe um backup.
+1. No servidor atual, baixe um backup.
 2. Instale o PostgreSQL e o sistema no servidor novo e restaure o backup.
 3. Digite novamente as senhas em cada equipamento.
-4. No computador antigo, execute o instalador e escolha **Computador Cliente** (ou desinstale),
-   para não haver dois servidores ativos. Informe nele o IP do servidor novo.
+4. No computador antigo, execute o instalador e escolha **Computador Cliente** (ou desinstale), para não
+   haver dois servidores ativos.
+5. Em cada cliente, use **Configurar servidor**, informe o IP novo e confira o código novo.
 
 ## Perfis
 
@@ -167,12 +195,12 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 
 | Problema | O que verificar |
 |---|---|
-| Aviso sobre o WebView2 | Instalar o Microsoft Edge WebView2 Runtime |
+| Aviso sobre o WebView2 | Instalar o WebView2 (ver [Requisitos](#requisitos)) e abrir o sistema de novo |
 | A janela ou a página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
 | "Sem conexão com o banco de dados" | Serviço do PostgreSQL iniciado |
-| Outro computador não acessa | IP do servidor, rede Privada ou Domínio, portas 8080 e 8443 |
-| Aviso de certificado na portaria | **Configurar servidor** e conectar novamente |
-| Webcam não funciona no cliente | Acessar por `https://` com o certificado instalado |
+| Cliente não conecta | Servidor ligado, IP correto, rede Privada ou Domínio, portas 8080 e 8443. Em máquina virtual, placa em modo **Bridge** |
+| Aviso de certificado no cliente | **Configurar servidor** e conectar novamente; conferir data e hora |
+| Webcam não funciona | Permitir o uso da câmera; no navegador, acessar por `https://` |
 | Falha em facial ou antena | **Testar** em Equipamentos; conferir IP, usuário e senha |
 
 ## Roteiro de testes
@@ -184,8 +212,9 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 5. A tag do carro abre o portão e a leitura aparece no histórico.
 6. Depois de desativar o carro e a pessoa, ambos **não** têm mais acesso.
 7. Bloqueie alguém com a facial desligada, religue e confirme que o bloqueio chegou.
-8. O cliente acessa o servidor pela rede (se houver).
+8. No cliente: conexão, login, webcam e "Salvar como" funcionam.
 9. Um backup é baixado e restaurado com os dados corretos.
+10. Com a internet desligada, mas a rede local ligada, tudo continua funcionando.
 
 ## Desenvolvimento
 
