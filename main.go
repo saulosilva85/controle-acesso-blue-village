@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"runtime/debug"
 	"time"
 )
 
@@ -32,7 +32,7 @@ func (a *App) startHTTPS(addr string, handler http.Handler) *http.Server {
 	a.mu.Lock()
 	a.tlsPort = port
 	a.mu.Unlock()
-	srv := &http.Server{Handler: handler, TLSConfig: conf, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: handler, TLSConfig: conf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); !errors.Is(err, http.ErrServerClosed) {
 			log.Println("HTTPS:", err)
@@ -63,15 +63,16 @@ func run(ctx context.Context) error {
 			}()
 		}
 	}
-	go app.autoBackup(ctx)
 	go app.runAntennas(ctx)
 	go app.runRetries(ctx)
 	go app.runAntennaLogs(ctx)
-	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Listen, Handler: app.routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	secure := app.startHTTPS(cfg.ListenTLS, srv.Handler)
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(c)
 		if secure != nil {
@@ -82,6 +83,7 @@ func run(ctx context.Context) error {
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-stopped // espera os envios em andamento terminarem
 	return nil
 }
 
@@ -93,9 +95,10 @@ func main() {
 		return
 	}
 	_ = os.MkdirAll(dataDir(), 0o700)
-	if f, err := os.OpenFile(filepath.Join(dataDir(), "sistema.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-		if isService() {
+	if isService() {
+		if f, err := openLog(); err == nil {
 			log.SetOutput(f)
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		}
 	}
 	if isService() {

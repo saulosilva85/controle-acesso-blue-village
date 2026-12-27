@@ -76,8 +76,8 @@ Zeros à esquerda e separadores do número da tag são ignorados.
 ## Backup
 
 - Menu **Backup**: baixar e restaurar (`.zip` com dados e fotos).
-- Automático: um por dia, mantendo os 30 últimos, em `C:\ProgramData\BlueVillage\backups`.
-  Copie para outro local; o arquivo contém dados pessoais e senhas de equipamentos.
+- O backup é **manual**. Antes de cada restauração o sistema guarda uma cópia do estado atual em
+  `C:\ProgramData\BlueVillage\backups`. O arquivo contém dados pessoais: guarde em local restrito.
 
 ## Segurança
 

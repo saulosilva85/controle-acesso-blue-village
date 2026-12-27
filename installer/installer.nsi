@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !ifndef VERSION
-  !define VERSION "1.12.0"
+  !define VERSION "1.13.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"
@@ -22,6 +22,7 @@ RequestExecutionLevel admin
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
 !define SVC "BlueVillageAcesso"
+!define SHORTCUT "Blue Village - Controle de acesso"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlueVillage"
 
 Function .onInit
@@ -58,16 +59,22 @@ Section
   nsExec::ExecToLog 'sc create ${SVC} binPath= "\"$INSTDIR\bluevillage.exe\"" start= delayed-auto DisplayName= "Blue Village - Controle de Acesso"'
   nsExec::ExecToLog 'sc config ${SVC} binPath= "\"$INSTDIR\bluevillage.exe\"" start= delayed-auto'
   nsExec::ExecToLog 'sc failure ${SVC} reset= 86400 actions= restart/5000/restart/10000/restart/60000'
+  nsExec::ExecToLog 'sc failureflag ${SVC} 1'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="BlueVillage"'
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="BlueVillage" dir=in action=allow protocol=TCP localport=8080,8443 profile=private,domain program="$INSTDIR\bluevillage.exe"'
   nsExec::ExecToLog 'net start ${SVC}'
 
-  WriteINIStr "$INSTDIR\Blue Village.url" "InternetShortcut" "URL" "http://localhost:8080"
-  WriteINIStr "$INSTDIR\Blue Village.url" "InternetShortcut" "IconFile" "$INSTDIR\icon.ico"
-  WriteINIStr "$INSTDIR\Blue Village.url" "InternetShortcut" "IconIndex" "0"
-  CopyFiles /SILENT "$INSTDIR\Blue Village.url" "$DESKTOP"
+  ; remove o atalho com o nome antigo
+  Delete "$INSTDIR\Blue Village.url"
+  Delete "$DESKTOP\Blue Village.url"
+  Delete "$SMPROGRAMS\Blue Village\Blue Village.url"
+
+  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "URL" "http://localhost:8080"
+  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "IconFile" "$INSTDIR\icon.ico"
+  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "IconIndex" "0"
+  CopyFiles /SILENT "$INSTDIR\${SHORTCUT}.url" "$DESKTOP"
   CreateDirectory "$SMPROGRAMS\Blue Village"
-  CopyFiles /SILENT "$INSTDIR\Blue Village.url" "$SMPROGRAMS\Blue Village"
+  CopyFiles /SILENT "$INSTDIR\${SHORTCUT}.url" "$SMPROGRAMS\Blue Village"
 
   WriteUninstaller "$INSTDIR\desinstalar.exe"
   WriteRegStr HKLM "${UNKEY}" "DisplayName" "Blue Village - Controle de Acesso"
@@ -87,11 +94,11 @@ Section "Uninstall"
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="BlueVillage"'
   Delete "$INSTDIR\bluevillage.exe"
   Delete "$INSTDIR\icon.ico"
-  Delete "$INSTDIR\Blue Village.url"
+  Delete "$INSTDIR\${SHORTCUT}.url"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
-  Delete "$DESKTOP\Blue Village.url"
-  Delete "$SMPROGRAMS\Blue Village\Blue Village.url"
+  Delete "$DESKTOP\${SHORTCUT}.url"
+  Delete "$SMPROGRAMS\Blue Village\${SHORTCUT}.url"
   RMDir "$SMPROGRAMS\Blue Village"
   DeleteRegKey HKLM "${UNKEY}"
   ; o banco de dados e os backups são preservados

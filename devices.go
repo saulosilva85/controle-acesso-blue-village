@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type UnknownRead struct {
@@ -56,10 +58,15 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 		_, err = a.pool().Exec(r.Context(), "INSERT INTO devices(name,type,host,username,password,active) VALUES($1,$2,$3,$4,$5,$6)",
 			d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
 	} else {
+		var wasActive bool
+		_ = a.pool().QueryRow(r.Context(), "SELECT active FROM devices WHERE id=$1", id).Scan(&wasActive)
 		// se o endereço mudar, a senha precisa ser digitada novamente
 		_, err = a.pool().Exec(r.Context(), `UPDATE devices SET name=$2,type=$3,username=$5,active=$7,
 		  password=CASE WHEN $6<>'' THEN $6 WHEN host=$4 THEN password ELSE '' END, host=$4 WHERE id=$1`,
 			id, d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
+		if err == nil && d.Active && !wasActive {
+			err = pgx.BeginFunc(r.Context(), a.pool(), func(tx pgx.Tx) error { return queueAll(r.Context(), tx) })
+		}
 	}
 	if err != nil {
 		return err
@@ -264,9 +271,12 @@ func (a *App) readAntenna(ctx context.Context, name string, r io.Reader) error {
 	s.Split(splitLines)
 	for s.Scan() {
 		if tag := parseTagLine(s.Text()); tag != "" {
-			a.restore.RLock()
-			_, _, err := a.registerRead(ctx, tag, name)
-			a.restore.RUnlock()
+			var err error
+			guard("antena "+name, func() {
+				a.restore.RLock()
+				defer a.restore.RUnlock()
+				_, _, err = a.registerRead(ctx, tag, name)
+			})
 			if err != nil {
 				log.Println("antena", name, err)
 			}

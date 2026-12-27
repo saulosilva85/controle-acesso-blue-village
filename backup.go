@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,10 +64,10 @@ func (a *App) saveBackupFile(ctx context.Context, prefix string) error {
 		return err
 	}
 	name := filepath.Join(dir, prefix+"-"+time.Now().Format("20060102-150405")+".zip")
-	if err := os.WriteFile(name, buf.Bytes(), 0o600); err != nil {
+	if err := writeFileAtomic(name, buf.Bytes()); err != nil {
 		return err
 	}
-	// mantém os 30 mais recentes de cada tipo
+	// mantém as 30 cópias de segurança mais recentes
 	old, _ := filepath.Glob(filepath.Join(dir, prefix+"-*.zip"))
 	sort.Strings(old)
 	for len(old) > 30 {
@@ -78,22 +77,23 @@ func (a *App) saveBackupFile(ctx context.Context, prefix string) error {
 	return nil
 }
 
-func (a *App) autoBackup(ctx context.Context) {
-	for {
-		if a.pool() != nil {
-			today, _ := filepath.Glob(filepath.Join(dataDir(), "backups", "auto-"+time.Now().Format("20060102")+"-*.zip"))
-			if len(today) == 0 {
-				if err := a.saveBackupFile(ctx, "auto"); err != nil {
-					log.Println("backup automático:", err)
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Hour):
-		}
+// writeFileAtomic evita deixar um arquivo pela metade se o disco encher ou faltar energia.
+func writeFileAtomic(name string, data []byte) error {
+	f, err := os.OpenFile(name+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
 	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name+".tmp", name)
 }
 
 func (a *App) downloadBackup(w http.ResponseWriter, r *http.Request, _ User) error {
@@ -152,7 +152,7 @@ func (a *App) restoreData(ctx context.Context, data []byte) error {
 			return bad("Falha ao restaurar " + t + ": " + err.Error())
 		}
 		if t != "sync_status" && t != "access_blocks" && t != "vehicle_sync" {
-			if _, err := tx.Exec(ctx, "SELECT setval(pg_get_serial_sequence('"+t+"','id'), coalesce(max(id),0)+1, false) FROM "+t); err != nil {
+			if _, err := tx.Exec(ctx, "SELECT setval(s, greatest((SELECT coalesce(max(id),0)+1 FROM "+t+"), nextval(s)), false) FROM (SELECT pg_get_serial_sequence('"+t+"','id')::regclass AS s) q"); err != nil {
 				return err
 			}
 		}
@@ -170,6 +170,12 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err := a.saveBackupFile(r.Context(), "antes-restauracao"); err != nil {
 		return err
 	}
+	before, err := a.enrolledNow(r.Context())
+	if err != nil {
+		return err
+	}
+	// depois de iniciada, a restauração termina mesmo que o navegador seja fechado
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	if err := a.restoreData(r.Context(), data); err != nil {
 		return err
 	}
@@ -179,9 +185,13 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err := encryptDevicePasswords(r.Context(), a.pool()); err != nil {
 		return err
 	}
+	warnings, err := a.reconcile(r.Context(), before)
+	if err != nil {
+		return err
+	}
 	a.smu.Lock()
 	a.sessions = map[string]session{}
 	a.smu.Unlock()
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "warnings": warnings})
 	return nil
 }

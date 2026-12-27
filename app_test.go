@@ -305,6 +305,83 @@ func TestSistema(t *testing.T) {
 		t.Fatalf("exclusão do morador deveria limpar a antena: %v", ant.objects["users"])
 	}
 
+	// exclusão com leitor desligado fica pendente e é concluída pelo reenvio
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	out = req("POST", "/api/residents", map[string]any{"name": "Offline", "apartment": "9", "active": true, "consent": true,
+		"photo": base64.StdEncoding.EncodeToString(img.Bytes()), "blocked": []int64{}}, 200)
+	var created struct{ ID int64 }
+	json.Unmarshal(out, &created)
+	gymMu.Lock()
+	gymOnline, gymCalls = false, nil
+	gymMu.Unlock()
+	req("DELETE", fmt.Sprintf("/api/residents/%d", created.ID), nil, 409)
+	var pending int
+	app.pool().QueryRow(ctx, "SELECT count(*) FROM sync_status WHERE resident_id=$1 AND device_id=$2 AND NOT ok", created.ID, gymID).Scan(&pending)
+	if pending != 1 {
+		t.Fatal("a remoção deveria ficar pendente")
+	}
+	gymMu.Lock()
+	gymOnline = true
+	gymMu.Unlock()
+	app.retryFailed(ctx)
+	if !gymSaw("AccessUser.cgi?removeMulti") || gymSaw("insertMulti") {
+		t.Fatalf("o reenvio deveria remover: %v", gymCalls)
+	}
+	req("DELETE", fmt.Sprintf("/api/residents/%d", created.ID), nil, 200)
+
+	// restaurar um backup remove dos aparelhos quem não existia nele
+	old := req("GET", "/api/backup", nil, 200)
+	req("POST", "/api/residents", map[string]any{"name": "Depois", "apartment": "8", "active": true, "consent": true,
+		"photo": base64.StdEncoding.EncodeToString(img.Bytes())}, 200)
+	gymMu.Lock()
+	gymCalls = nil
+	gymMu.Unlock()
+	req("POST", "/api/backup/restore", old, 200)
+	if !gymSaw("AccessUser.cgi?removeMulti") {
+		t.Fatal("restauração deveria remover o morador novo do leitor")
+	}
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+
+	// trocar a tag descarta o código lido da tag antiga
+	var owner int64
+	if err := app.pool().QueryRow(ctx, "INSERT INTO residents(name,apartment) VALUES('Dono','1') RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	v := map[string]any{"resident_id": owner, "plate": "QWE1234", "model": "Uno", "tag": "111", "antenna_code": "C:555", "active": true}
+	req("POST", "/api/vehicles", v, 200)
+	var vid int64
+	app.pool().QueryRow(ctx, "SELECT id FROM vehicles WHERE plate='QWE1234'").Scan(&vid)
+	v["tag"] = "222"
+	req("PUT", fmt.Sprintf("/api/vehicles/%d", vid), v, 200)
+	var antennaStored string
+	app.pool().QueryRow(ctx, "SELECT antenna_code FROM vehicles WHERE id=$1", vid).Scan(&antennaStored)
+	if antennaStored != "" {
+		t.Fatal("código antigo da antena mantido: " + antennaStored)
+	}
+
+	// proteções de rede
+	remote := func(host, body string) int {
+		r := httptest.NewRequest("POST", "https://"+host+"/api/login", strings.NewReader(body))
+		r.Host, r.RemoteAddr = host, "192.168.0.9:1000"
+		r.Header.Set("X-BV", "1")
+		w := httptest.NewRecorder()
+		app.routes().ServeHTTP(w, r)
+		return w.Code
+	}
+	if remote("192.168.0.10:8443", `{"username":"admin","password":"blue@blue"}`) != 403 {
+		t.Fatal("senha padrão não pode valer pela rede")
+	}
+	if remote("site-malicioso.com", `{}`) != 403 {
+		t.Fatal("nome estranho deveria ser recusado")
+	}
+	for i := 0; i < 10; i++ {
+		remote("192.168.0.10:8443", `{"username":"x","password":"y"}`)
+	}
+	if remote("192.168.0.10:8443", `{"username":"x","password":"y"}`) != 429 {
+		t.Fatal("limite de tentativas não aplicado")
+	}
+	req("POST", "/api/employees", map[string]any{"name": "Z", "username": "z", "password": "blue@blue", "role": "porteiro", "active": true}, 400)
+
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
 	req("POST", "/api/login", map[string]string{"username": "porteiro", "password": "segredo1"}, 200)

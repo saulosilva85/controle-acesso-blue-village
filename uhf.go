@@ -225,8 +225,10 @@ func openAntenna(ctx context.Context, d Device) (*controlID, error) {
 // syncVehicle grava o veículo liberado na antena ou o remove se estiver bloqueado.
 // Com remove=true, apaga independentemente da situação (usado antes de excluir).
 func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool) error {
-	a.syncMu.Lock()
-	defer a.syncMu.Unlock()
+	ctx = context.WithoutCancel(ctx)
+	lock := a.deviceLock(d.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	var name, plate, code, tag string
 	var allowed bool
 	if err := a.pool().QueryRow(ctx, `SELECT r.name,v.plate,coalesce(v.antenna_code,''),v.tag,v.active AND r.active
@@ -258,23 +260,23 @@ func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool)
 
 // syncVehicles atualiza os veículos informados em todas as antenas.
 func (a *App) syncVehicles(ctx context.Context, remove bool, ids ...int64) []string {
-	warnings := []string{}
-	devs, err := a.uhfDevices(ctx)
+	devs, err := a.uhfDevices(context.WithoutCancel(ctx))
 	if err != nil {
 		return []string{err.Error()}
 	}
-	for _, d := range devs {
+	return inParallel(devs, func(d Device) (warnings []string) {
 		for _, id := range ids {
 			if err := a.syncVehicle(ctx, d, id, remove); err != nil {
 				warnings = append(warnings, d.Name+": "+err.Error())
 			}
 		}
-	}
-	return warnings
+		return warnings
+	})
 }
 
 // removeVehicles apaga das antenas (inclusive desativadas) antes da exclusão do cadastro.
 func (a *App) removeVehicles(ctx context.Context, ids ...int64) []string {
+	ctx = context.WithoutCancel(ctx)
 	var failed []string
 	for _, id := range ids {
 		rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM vehicle_sync s JOIN devices d ON d.id=s.device_id WHERE s.vehicle_id=$1`, id)
@@ -359,9 +361,19 @@ func (a *App) pollAntenna(ctx context.Context, d Device) error {
 		_, err = a.pool().Exec(ctx, "UPDATE devices SET last_log=$2 WHERE id=$1", d.ID, max)
 		return err
 	}
-	logs, err := c.load(ctx, "access_logs", map[string]any{"where": map[string]any{"access_logs": map[string]any{"id": map[string]any{">": *last}}}, "limit": 200})
+	logs, err := c.load(ctx, "access_logs", map[string]any{"where": map[string]any{"access_logs": map[string]any{"id": map[string]any{">": *last}}}, "order": []string{"id"}, "limit": 200})
 	if err != nil {
 		return err
+	}
+	if len(logs) == 0 && *last > 0 { // antena trocada ou restaurada: a numeração recomeçou
+		newest, err := c.load(ctx, "access_logs", map[string]any{"order": []string{"id", "descending"}, "limit": 1})
+		if err != nil {
+			return err
+		}
+		if len(newest) == 0 || num(newest[0]["id"]) < *last {
+			_, err = a.pool().Exec(ctx, "UPDATE devices SET last_log=NULL WHERE id=$1", d.ID)
+			return err
+		}
 	}
 	for _, l := range logs {
 		if err := a.importRead(ctx, d, l); err != nil {
@@ -389,18 +401,19 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error 
 	} else if allowed && uid > 0 {
 		desc = fmt.Sprintf("Cadastro feito direto na antena (usuário %d)", uid)
 	}
-	// a antena repete a leitura enquanto o carro está parado
-	key, now := d.Name+"|"+code+"|"+strconv.FormatBool(allowed), time.Now()
-	a.smu.Lock()
-	dup := now.Sub(a.lastRead[key]) < 30*time.Second
-	a.lastRead[key] = now
-	if !found && !dup && code != "" {
-		a.unknown = append([]UnknownRead{{code, d.Name, now}}, a.unknown...)
-		if len(a.unknown) > 10 {
-			a.unknown = a.unknown[:10]
-		}
+	// a antena repete a leitura enquanto o carro está parado; compara o horário da própria
+	// antena, para leituras acumuladas não virarem uma só
+	key, at := d.Name+"|"+code+"|"+strconv.FormatBool(allowed), time.Unix(num(l["time"]), 0)
+	if num(l["time"]) == 0 {
+		at = time.Now()
 	}
+	a.smu.Lock()
+	if len(a.lastRead) > 5000 {
+		a.lastRead = map[string]time.Time{}
+	}
+	previous, seen := a.lastRead[key]
 	a.smu.Unlock()
+	dup := seen && at.Sub(previous).Abs() < 30*time.Second
 	tx, err := a.pool().Begin(ctx)
 	if err != nil {
 		return err
@@ -414,7 +427,19 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error 
 	if _, err := tx.Exec(ctx, "UPDATE devices SET last_log=$2 WHERE id=$1", d.ID, num(l["id"])); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	a.smu.Lock()
+	a.lastRead[key] = at
+	if !found && !dup && code != "" {
+		a.unknown = append([]UnknownRead{{code, d.Name, time.Now()}}, a.unknown...)
+		if len(a.unknown) > 10 {
+			a.unknown = a.unknown[:10]
+		}
+	}
+	a.smu.Unlock()
+	return nil
 }
 
 func (a *App) runAntennaLogs(ctx context.Context) {
@@ -425,8 +450,12 @@ func (a *App) runAntennaLogs(ctx context.Context) {
 			return
 		case <-time.After(3 * time.Second):
 		}
-		a.restore.RLock()
-		if a.pool() != nil {
+		guard("leitura das antenas", func() {
+			a.restore.RLock()
+			defer a.restore.RUnlock()
+			if a.pool() == nil {
+				return
+			}
 			devs, _ := a.uhfDevices(ctx)
 			for _, d := range devs {
 				err := a.pollAntenna(ctx, d)
@@ -435,7 +464,6 @@ func (a *App) runAntennaLogs(ctx context.Context) {
 				}
 				failing[d.ID] = err != nil
 			}
-		}
-		a.restore.RUnlock()
+		})
 	}
 }

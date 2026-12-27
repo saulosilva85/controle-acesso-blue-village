@@ -69,6 +69,9 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	}
 	e.Name, e.Username = strings.TrimSpace(e.Name), strings.ToLower(strings.TrimSpace(e.Username))
 	id := pathID(r)
+	if e.Password == "blue@blue" {
+		return bad("Escolha uma senha diferente da senha padrão.")
+	}
 	if e.Name == "" || e.Username == "" {
 		return bad("Informe nome e usuário.")
 	}
@@ -112,6 +115,9 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	if err != nil {
 		return err
 	}
+	if id != 0 && (e.Password != "" || !e.Active) {
+		a.dropSessions(r, id) // senha trocada ou acesso suspenso encerra as sessões abertas
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -147,8 +153,8 @@ func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u User) err
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
 		return bad("Senha atual incorreta.")
 	}
-	if len(in.New) < 6 || len(in.New) > 72 {
-		return bad("A nova senha deve ter de 6 a 72 caracteres.")
+	if len(in.New) < 6 || len(in.New) > 72 || in.New == "blue@blue" {
+		return bad("A nova senha deve ter de 6 a 72 caracteres e ser diferente da padrão.")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(in.New), bcrypt.DefaultCost)
 	if err != nil {
@@ -157,6 +163,7 @@ func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u User) err
 	if _, err = a.pool().Exec(r.Context(), "UPDATE employees SET password_hash=$2 WHERE id=$1", u.ID, string(h)); err != nil {
 		return err
 	}
+	a.dropSessions(r, u.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -262,9 +269,13 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 			return err
 		}
 	}
+	if err := markResident(r.Context(), tx, id); err != nil {
+		return err
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	warnings := a.syncResident(r.Context(), id)
 	// bloquear ou reativar o morador vale também para os veículos nas antenas
 	warnings = append(warnings, a.syncVehicles(r.Context(), false, a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)...)
@@ -274,10 +285,19 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 
 func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, _ User) error {
 	id := pathID(r)
+	// desativa antes: nenhum reenvio em andamento pode gravar a pessoa de novo
+	if _, err := a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id); err != nil {
+		return err
+	}
+	if _, err := a.pool().Exec(r.Context(), "UPDATE sync_status SET ok=FALSE,message='pendente' WHERE resident_id=$1", id); err != nil {
+		return err
+	}
+	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicle_sync SET ok=FALSE,message='pendente' WHERE vehicle_id IN (SELECT id FROM vehicles WHERE resident_id=$1)", id); err != nil {
+		return err
+	}
 	// Só apaga depois de remover o acesso em todos os leitores faciais.
 	failed := a.removeVehicles(r.Context(), a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)
 	if failed = append(failed, a.removeFromDevices(r.Context(), id)...); len(failed) > 0 {
-		_, _ = a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id)
 		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível remover os acessos em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM residents WHERE id=$1", id); err != nil {
@@ -330,26 +350,44 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error 
 	case v.Tag == "":
 		return bad("Informe o número da tag.")
 	}
-	var err error
 	id := pathID(r)
+	tx, err := a.pool().Begin(r.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(r.Context())
 	if id == 0 {
-		err = a.pool().QueryRow(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active,antenna_code) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+		err = tx.QueryRow(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active,antenna_code) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
 			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna).Scan(&id)
 	} else {
-		_, err = a.pool().Exec(r.Context(), "UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,antenna_code=$8 WHERE id=$1",
+		// ao trocar a tag, o código lido da tag antiga não pode continuar liberando o portão
+		_, err = tx.Exec(r.Context(), `UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,
+		  antenna_code=CASE WHEN tag<>$6 AND coalesce(antenna_code,'')=$8 THEN '' ELSE $8 END WHERE id=$1`,
 			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna)
 	}
 	if err != nil {
 		return err
 	}
+	if err := markVehicles(r.Context(), tx, "v.id=$1", id); err != nil {
+		return err
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		return err
+	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	writeJSON(w, 200, map[string]any{"ok": true, "warnings": a.syncVehicles(r.Context(), false, id)})
 	return nil
 }
 
 func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
 	id := pathID(r)
+	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id); err != nil {
+		return err
+	}
+	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicle_sync SET ok=FALSE,message='pendente' WHERE vehicle_id=$1", id); err != nil {
+		return err
+	}
 	if failed := a.removeVehicles(r.Context(), id); len(failed) > 0 {
-		_, _ = a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id)
 		return httpError{409, "O veículo foi BLOQUEADO no sistema, mas não excluído, pois não foi possível removê-lo de: " + strings.Join(failed, "; ") + ". Ele ainda pode abrir o portão. Tente novamente quando a antena estiver acessível."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", id); err != nil {

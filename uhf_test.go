@@ -66,7 +66,7 @@ func newFakeAntenna() *fakeAntenna {
 					out = append(out, o)
 				}
 			}
-			if len(in.Order) > 0 && len(out) > 0 {
+			if len(in.Order) > 1 && len(out) > 0 {
 				out = out[len(out)-1:]
 			}
 			json.NewEncoder(w).Encode(map[string]any{in.Object: out})

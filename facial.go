@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -302,8 +303,10 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 
 // syncOne envia ou remove um morador em um leitor e registra o resultado.
 func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
-	a.syncMu.Lock()
-	defer a.syncMu.Unlock()
+	ctx = context.WithoutCancel(ctx) // fechar o navegador não interrompe um bloqueio
+	lock := a.deviceLock(d.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	var name, photo string
 	var active, blocked bool
 	if err := a.pool().QueryRow(ctx, `SELECT name,photo,active,
@@ -344,21 +347,40 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	return err
 }
 
-func (a *App) syncResident(ctx context.Context, id int64) []string {
-	devs, err := a.faceDevices(ctx)
-	if err != nil {
-		return []string{err.Error()}
+// inParallel fala com todos os aparelhos ao mesmo tempo: um desligado não atrasa os demais.
+func inParallel(devs []Device, fn func(Device) []string) []string {
+	results := make([][]string, len(devs))
+	var wg sync.WaitGroup
+	for i, d := range devs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			guard("envio para "+d.Name, func() { results[i] = fn(d) })
+		}()
 	}
+	wg.Wait()
 	warnings := []string{}
-	for _, d := range devs {
-		if err := a.syncOne(ctx, d, id); err != nil {
-			warnings = append(warnings, d.Name+": "+err.Error())
-		}
+	for _, r := range results {
+		warnings = append(warnings, r...)
 	}
 	return warnings
 }
 
+func (a *App) syncResident(ctx context.Context, id int64) []string {
+	devs, err := a.faceDevices(context.WithoutCancel(ctx))
+	if err != nil {
+		return []string{err.Error()}
+	}
+	return inParallel(devs, func(d Device) []string {
+		if err := a.syncOne(ctx, d, id); err != nil {
+			return []string{d.Name + ": " + err.Error()}
+		}
+		return nil
+	})
+}
+
 func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
+	ctx = context.WithoutCancel(ctx)
 	// inclui leitores desativados: a pessoa pode continuar gravada neles
 	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=$1`, id)
 	if err != nil {
@@ -375,10 +397,13 @@ func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
 	rows.Close()
 	var failed []string
 	for _, d := range devs {
+		lock := a.deviceLock(d.ID)
+		lock.Lock()
 		drv, err := driverFor(d)
 		if err == nil {
 			err = drv.Remove(ctx, faceIDBase+id)
 		}
+		lock.Unlock()
 		if err != nil {
 			failed = append(failed, d.Name+" ("+err.Error()+")")
 		}
@@ -431,7 +456,7 @@ func (a *App) runRetries(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Minute):
-			a.retryFailed(ctx)
+			guard("reenvio", func() { a.retryFailed(ctx) })
 		}
 	}
 }

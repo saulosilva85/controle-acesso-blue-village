@@ -433,7 +433,7 @@ async function pageDevices(el) {
         }, 'alt'),
         admin && btn('Editar', () => edit(d), 'alt'),
         admin && btn('Excluir', async () => {
-          if (!await confirmBox('Excluir equipamento', 'Excluir ' + d.name + '? As pessoas já gravadas no leitor NÃO são apagadas. Para isso, desative os moradores antes.', 'Excluir')) return;
+          if (!await confirmBox('Excluir equipamento', 'Excluir ' + d.name + '? As pessoas e tags já gravadas no aparelho NÃO são apagadas e continuam com acesso. Para retirá-las, desative os cadastros antes.', 'Excluir')) return;
           await api('DELETE', 'devices/' + d.id); render();
         }, 'danger'))])));
   if (admin) {
@@ -453,8 +453,7 @@ async function pageDevices(el) {
 // ---------- backup ----------
 async function pageBackup(el) {
   el.append(h('div', { className: 'card' }, h('h2', null, 'Fazer backup'),
-    h('p', null, 'Gera um arquivo .zip com todos os dados e fotos. Guarde-o em local seguro, fora deste servidor. O sistema também salva um backup automático por dia na pasta ',
-      h('code', null, 'C:\\ProgramData\\BlueVillage\\backups'), '.'),
+    h('p', null, 'Gera um arquivo .zip com todos os dados e fotos. Guarde-o em local seguro, fora deste servidor. O backup é manual: faça-o com frequência.'),
     btn('Baixar backup agora', () => location.href = '/api/backup')));
   if (me.role !== 'admin') return;
   const file = filePicker('Escolher arquivo', '.zip');
@@ -464,8 +463,10 @@ async function pageBackup(el) {
       const backup = file.input.files[0];
       if (!backup) throw new Error('Escolha o arquivo de backup.');
       if (!await confirmBox('Restaurar backup', 'Os dados atuais serão substituídos pelos do arquivo ' + backup.name + '.', 'Restaurar')) return;
-      await api('POST', 'backup/restore', backup, true);
-      toast('Backup restaurado. Entre novamente e sincronize os leitores faciais.'); me = null; showLogin();
+      const res = await api('POST', 'backup/restore', backup, true);
+      me = null; showLogin();
+      if (res.warnings.length) toast('Backup restaurado, mas atenção: ' + res.warnings.join('; '), true);
+      else toast('Backup restaurado. Entre novamente; os aparelhos serão atualizados automaticamente.');
     }, 'danger')));
 }
 

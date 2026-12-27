@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -45,8 +46,8 @@ type App struct {
 	fails    map[string][]time.Time
 	unknown  []UnknownRead
 	lastRead map[string]time.Time
-	tlsPort  string     // preenchido quando o HTTPS está no ar
-	syncMu   sync.Mutex // um envio por vez, para um reenvio antigo não desfazer um bloqueio
+	tlsPort  string   // preenchido quando o HTTPS está no ar
+	locks    sync.Map // um envio por vez em cada aparelho
 }
 
 func newApp(ctx context.Context, cfg Config) *App {
@@ -151,8 +152,12 @@ func (a *App) currentUser(r *http.Request) (u User, err error) {
 	var hash string
 	err = a.pool().QueryRow(r.Context(), "SELECT id,name,username,role,password_hash FROM employees WHERE id=$1 AND active", s.userID).
 		Scan(&u.ID, &u.Name, &u.Username, &u.Role, &hash)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return u, denied
+	}
+	if err != nil { // banco reiniciando: não desconecta o usuário
+		log.Println("banco:", err)
+		return u, httpError{503, "Banco de dados indisponível. Tente novamente em instantes."}
 	}
 	u.DefaultPassword = u.Username == "admin" && hash == defaultAdminHash
 	return u, nil
@@ -184,6 +189,9 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.fails[ip] = recent
 	blocked := len(recent) >= 10
+	if !blocked { // conta antes de conferir, para tentativas simultâneas não passarem do limite
+		a.fails[ip] = append(recent, now)
+	}
 	a.smu.Unlock()
 	if blocked {
 		writeErr(w, httpError{429, "Muitas tentativas. Aguarde 5 minutos."})
@@ -192,11 +200,15 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	var hash string
 	err := db.QueryRow(r.Context(), "SELECT id,password_hash FROM employees WHERE username=lower($1) AND active", strings.TrimSpace(in.Username)).Scan(&id, &hash)
-	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
-		a.smu.Lock()
-		a.fails[ip] = append(a.fails[ip], now)
-		a.smu.Unlock()
+	if err != nil {
+		hash = defaultAdminHash // mesmo tempo de resposta para usuário inexistente
+	}
+	if wrong := bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil; wrong || err != nil {
 		writeErr(w, httpError{401, "Usuário ou senha inválidos."})
+		return
+	}
+	if in.Password == "blue@blue" && !isLocal(r) {
+		writeErr(w, httpError{403, "A senha padrão só vale no próprio servidor. Entre por lá e altere a senha."})
 		return
 	}
 	token := randomHex(32)
@@ -206,6 +218,21 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.smu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "bv_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// dropSessions encerra as sessões de um funcionário, exceto a de quem fez a alteração.
+func (a *App) dropSessions(r *http.Request, userID int64) {
+	keep := ""
+	if c, err := r.Cookie("bv_session"); err == nil {
+		keep = c.Value
+	}
+	a.smu.Lock()
+	defer a.smu.Unlock()
+	for token, s := range a.sessions {
+		if s.userID == userID && token != keep {
+			delete(a.sessions, token)
+		}
+	}
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +257,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) setup(w http.ResponseWriter, r *http.Request) {
-	if a.pool() != nil || !isLocal(r) {
+	if a.pool() != nil || a.config().DatabaseURL != "" || !isLocal(r) {
 		writeErr(w, httpError{403, "A configuração só pode ser feita no próprio servidor, antes do primeiro uso."})
 		return
 	}
@@ -244,11 +271,15 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.config()
+	previous := cfg
 	cfg.DatabaseURL = buildDSN(in.Host, in.Port, in.User, in.Password, in.Database)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.mu.Unlock()
 	if err := a.connect(); err != nil {
+		a.mu.Lock()
+		a.cfg = previous
+		a.mu.Unlock()
 		writeErr(w, bad(err.Error()))
 		return
 	}
@@ -297,9 +328,18 @@ func (a *App) routes() http.Handler {
 		http.ServeFile(w, r, caPath())
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHost(r.Host) {
+			writeErr(w, httpError{403, "Endereço não reconhecido. Acesse pelo IP do servidor."})
+			return
+		}
 		// Na rede, a interface só funciona em HTTPS. No próprio servidor o HTTP continua valendo,
 		// assim como para o certificado e a integração de equipamentos.
-		if port := a.httpsPort(); port != "" && r.TLS == nil && !isLocal(r) && r.URL.Path != "/certificado" && !strings.HasPrefix(r.URL.Path, "/api/integracao/") {
+		if r.TLS == nil && !isLocal(r) && r.URL.Path != "/certificado" && !strings.HasPrefix(r.URL.Path, "/api/integracao/") {
+			port := a.httpsPort()
+			if port == "" { // nunca trafega senha sem proteção pela rede
+				writeErr(w, httpError{503, "HTTPS indisponível no servidor. Consulte o arquivo de log."})
+				return
+			}
 			host, _, err := net.SplitHostPort(r.Host)
 			if err != nil {
 				host = r.Host
