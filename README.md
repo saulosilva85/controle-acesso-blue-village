@@ -1,9 +1,9 @@
 # Blue Village Residence - Controle de Acesso
 
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
-é usado pelo navegador e guarda os dados em um banco PostgreSQL.
+abre em janela própria no servidor (e pelo navegador nos outros computadores) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.13.0**
+Versão atual: **1.14.0**
 
 > **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
 > Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
@@ -24,13 +24,15 @@ Versão atual: **1.13.0**
 - Windows 64 bits no servidor.
 - PostgreSQL 14 ou superior instalado no servidor.
 - Servidor, faciais e antenas na mesma rede interna, de preferência com IP fixo.
-- Navegador atualizado (Chrome ou Edge).
+- Microsoft Edge WebView2 Runtime no servidor (já vem no Windows 11 e na maioria dos Windows 10; no
+  Windows Server pode ser preciso instalar pelo site da Microsoft).
+- Navegador atualizado (Chrome ou Edge) nos computadores clientes.
 
 ## Instalação
 
 1. Instale o PostgreSQL (https://www.postgresql.org/download/windows/) e anote a senha do usuário `postgres`.
 2. Execute `BlueVillage-Setup.exe` como administrador.
-3. No próprio servidor, abra o atalho **Blue Village - Controle de acesso** (ou http://localhost:8080) e
+3. No próprio servidor, abra o atalho **Blue Village - Controle de acesso** e
    informe os dados do PostgreSQL. O banco é criado automaticamente.
 4. Entre com o usuário `admin` e a senha `blue@blue` e **troque a senha**.
 
@@ -50,7 +52,8 @@ Use "Aplicativos instalados" do Windows. O banco de dados, a configuração e os
 
 ## Uso em um computador ou em rede
 
-**Um computador só:** instale nele e acesse http://localhost:8080.
+**Um computador só:** instale nele e abra o atalho. Fechar a janela não para o sistema: o serviço
+continua atendendo as antenas e os leitores. O endereço http://localhost:8080 também funciona no navegador.
 
 **Servidor separado:** o computador da portaria (cliente) usa apenas o navegador. Não instale nele o
 sistema nem o PostgreSQL.
@@ -160,7 +163,8 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 
 | Problema | O que verificar |
 |---|---|
-| A página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
+| Aviso sobre o WebView2 | Instalar o Microsoft Edge WebView2 Runtime |
+| A janela ou a página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
 | "Sem conexão com o banco de dados" | Serviço do PostgreSQL iniciado |
 | Outro computador não acessa | IP do servidor, rede Privada ou Domínio, portas 8080 e 8443 |
 | Aviso de certificado no cliente | Instalar o certificado no computador cliente |

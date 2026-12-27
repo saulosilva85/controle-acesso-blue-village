@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !ifndef VERSION
-  !define VERSION "1.13.0"
+  !define VERSION "1.14.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"
@@ -12,7 +12,7 @@ RequestExecutionLevel admin
 !define MUI_UNICON "icon.ico"
 !define MUI_WELCOMEPAGE_TEXT "Este assistente instala o sistema de Controle de Acesso do Blue Village Residence.$\r$\n$\r$\nAntes de continuar, instale o PostgreSQL neste servidor e anote a senha do usuário postgres."
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Abrir o sistema no navegador"
+!define MUI_FINISHPAGE_RUN_TEXT "Abrir o sistema"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenApp
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -22,6 +22,7 @@ RequestExecutionLevel admin
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
 !define SVC "BlueVillageAcesso"
+!define APP "BlueVillageApp.exe"
 !define SHORTCUT "Blue Village - Controle de acesso"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlueVillage"
 
@@ -34,13 +35,15 @@ Function .onInit
 FunctionEnd
 
 Function OpenApp
-  ExecShell "open" "http://localhost:8080"
+  ; pelo Explorer, para o aplicativo não herdar o modo administrador do instalador
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP}"'
 FunctionEnd
 
 Section
   SetShellVarContext all
   ; para o serviço em caso de atualização
   nsExec::ExecToLog 'net stop ${SVC}'
+  nsExec::ExecToLog 'taskkill /F /IM ${APP}'
   SetOutPath "$INSTDIR"
   SetOverwrite try
   ClearErrors
@@ -49,6 +52,7 @@ Section
     MessageBox MB_ICONSTOP "Não foi possível substituir o programa. Pare o serviço ${SVC} e tente novamente."
     Abort
   ${EndIf}
+  File "..\dist\${APP}"
   File "icon.ico"
 
   ; dados (senha do banco e backups): acesso somente para SISTEMA e Administradores
@@ -64,17 +68,17 @@ Section
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="BlueVillage" dir=in action=allow protocol=TCP localport=8080,8443 profile=private,domain program="$INSTDIR\bluevillage.exe"'
   nsExec::ExecToLog 'net start ${SVC}'
 
-  ; remove o atalho com o nome antigo
+  ; remove os atalhos antigos, que abriam o navegador
   Delete "$INSTDIR\Blue Village.url"
   Delete "$DESKTOP\Blue Village.url"
   Delete "$SMPROGRAMS\Blue Village\Blue Village.url"
+  Delete "$INSTDIR\${SHORTCUT}.url"
+  Delete "$DESKTOP\${SHORTCUT}.url"
+  Delete "$SMPROGRAMS\Blue Village\${SHORTCUT}.url"
 
-  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "URL" "http://localhost:8080"
-  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "IconFile" "$INSTDIR\icon.ico"
-  WriteINIStr "$INSTDIR\${SHORTCUT}.url" "InternetShortcut" "IconIndex" "0"
-  CopyFiles /SILENT "$INSTDIR\${SHORTCUT}.url" "$DESKTOP"
+  CreateShortcut "$DESKTOP\${SHORTCUT}.lnk" "$INSTDIR\${APP}"
   CreateDirectory "$SMPROGRAMS\Blue Village"
-  CopyFiles /SILENT "$INSTDIR\${SHORTCUT}.url" "$SMPROGRAMS\Blue Village"
+  CreateShortcut "$SMPROGRAMS\Blue Village\${SHORTCUT}.lnk" "$INSTDIR\${APP}"
 
   WriteUninstaller "$INSTDIR\desinstalar.exe"
   WriteRegStr HKLM "${UNKEY}" "DisplayName" "Blue Village - Controle de Acesso"
@@ -90,15 +94,16 @@ FunctionEnd
 Section "Uninstall"
   SetShellVarContext all
   nsExec::ExecToLog 'net stop ${SVC}'
+  nsExec::ExecToLog 'taskkill /F /IM ${APP}'
   nsExec::ExecToLog 'sc delete ${SVC}'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="BlueVillage"'
   Delete "$INSTDIR\bluevillage.exe"
   Delete "$INSTDIR\icon.ico"
-  Delete "$INSTDIR\${SHORTCUT}.url"
+  Delete "$INSTDIR\${APP}"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
-  Delete "$DESKTOP\${SHORTCUT}.url"
-  Delete "$SMPROGRAMS\Blue Village\${SHORTCUT}.url"
+  Delete "$DESKTOP\${SHORTCUT}.lnk"
+  Delete "$SMPROGRAMS\Blue Village\${SHORTCUT}.lnk"
   RMDir "$SMPROGRAMS\Blue Village"
   DeleteRegKey HKLM "${UNKEY}"
   ; o banco de dados e os backups são preservados
