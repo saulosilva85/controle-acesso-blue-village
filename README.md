@@ -1,99 +1,190 @@
 # Blue Village Residence - Controle de Acesso
 
-Sistema de cadastro e controle de acesso de moradores e veículos. Servidor Windows (serviço),
-interface pelo navegador e banco de dados PostgreSQL.
+Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
+é usado pelo navegador e guarda os dados em um banco PostgreSQL.
 
-## Instalação no servidor Windows (64 bits)
+Versão atual: **1.13.0**
 
-1. Instale o PostgreSQL 14 ou superior (https://www.postgresql.org/download/windows/) e anote a senha do usuário `postgres`.
+> **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
+> Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
+> e use em paralelo com o controle atual antes de depender dele.
+
+## Funcionalidades
+
+- **Portaria:** totais do dia, últimas leituras das antenas e tags lidas sem cadastro.
+- **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
+- **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
+- **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
+- **Funcionários:** usuários do sistema e seus perfis.
+- **Equipamentos:** leitores faciais, antenas, endereços de rede e integração.
+- **Backup:** baixar e restaurar.
+
+## Requisitos
+
+- Windows 64 bits no servidor.
+- PostgreSQL 14 ou superior instalado no servidor.
+- Servidor, faciais e antenas na mesma rede interna, de preferência com IP fixo.
+- Navegador atualizado (Chrome ou Edge).
+
+## Instalação
+
+1. Instale o PostgreSQL (https://www.postgresql.org/download/windows/) e anote a senha do usuário `postgres`.
 2. Execute `BlueVillage-Setup.exe` como administrador.
-3. No próprio servidor, abra http://localhost:8080 e informe os dados do PostgreSQL (o banco é criado automaticamente).
-4. Entre com usuário `admin` e senha `blue@blue` e **troque a senha**.
+3. No próprio servidor, abra o atalho **Blue Village - Controle de acesso** (ou http://localhost:8080) e
+   informe os dados do PostgreSQL. O banco é criado automaticamente.
+4. Entre com o usuário `admin` e a senha `blue@blue` e **troque a senha**.
 
+A senha padrão só é aceita no próprio servidor. Pela rede, o acesso com ela é recusado.
 
-## Servidor separado e computador cliente
+### Atualização
 
-O computador cliente (portaria) usa apenas o navegador: não instale o sistema nem o PostgreSQL nele.
+1. Baixe um backup no menu **Backup**.
+2. Execute o instalador novo por cima da versão atual.
 
-No **servidor**: instale como acima, defina um **IP fixo** e deixe a rede do Windows como Privada ou Domínio.
+O banco de dados e a configuração são mantidos.
 
-No **cliente** (uma única vez):
+### Desinstalação
+
+Use "Aplicativos instalados" do Windows. O banco de dados, a configuração e os arquivos em
+`C:\ProgramData\BlueVillage` são preservados.
+
+## Uso em um computador ou em rede
+
+**Um computador só:** instale nele e acesse http://localhost:8080.
+
+**Servidor separado:** o computador da portaria (cliente) usa apenas o navegador. Não instale nele o
+sistema nem o PostgreSQL.
+
+No **servidor**: instale como acima, defina um IP fixo e deixe a rede do Windows como Privada ou Domínio.
+
+No **cliente**, uma única vez:
+
 1. Abra `http://IP-DO-SERVIDOR:8080/certificado` e baixe o arquivo (ou copie por pendrive o arquivo
    `C:\ProgramData\BlueVillage\certificado-bluevillage.crt` do servidor).
 2. Clique duas vezes > **Instalar Certificado** > **Máquina Local** > **Colocar todos os certificados no
    repositório a seguir** > **Autoridades de Certificação Raiz Confiáveis**.
 3. Feche e abra o navegador e acesse `https://IP-DO-SERVIDOR:8443`.
 
-### Migrando do computador atual para o servidor
+Acesse pelo IP ou pelo nome do computador servidor. Outros nomes são recusados.
+Os endereços disponíveis aparecem em **Equipamentos**.
+
+### Migração para um servidor novo
+
 1. No computador atual, baixe um backup.
-2. Instale o PostgreSQL e o sistema no servidor e restaure o backup.
-3. Digite novamente as senhas dos leitores faciais em Equipamentos.
-4. Desinstale o sistema do computador da portaria, para não haver dois servidores ativos.
-Configuração, log e backups ficam em `C:\ProgramData\BlueVillage`.
+2. Instale o PostgreSQL e o sistema no servidor novo e restaure o backup.
+3. Digite novamente as senhas em cada equipamento.
+4. Instale o certificado do servidor novo nos clientes.
+5. Desinstale o sistema do computador antigo, para não haver dois servidores ativos.
 
 ## Perfis
 
-| Perfil | Permissões |
-|---|---|
-| Porteiro | Portaria, moradores, veículos e histórico de acessos |
-| Supervisor | os mesmos módulos, excluir moradores e cadastrar/editar porteiros |
-| Administrador | acesso total: funcionários, equipamentos e backup |
+| Ação | Porteiro | Supervisor | Administrador |
+|---|:---:|:---:|:---:|
+| Portaria e histórico de acessos | sim | sim | sim |
+| Cadastrar e editar moradores | sim | sim | sim |
+| Cadastrar, editar e excluir veículos | sim | sim | sim |
+| Excluir moradores | não | sim | sim |
+| Cadastrar e editar porteiros | não | sim | sim |
+| Cadastrar supervisores e administradores | não | não | sim |
+| Excluir funcionários | não | não | sim |
+| Equipamentos e backup | não | não | sim |
 
-## Leitores faciais
+O usuário `admin` não pode ser excluído, e ninguém exclui o próprio usuário.
+
+## Equipamentos
+
+### Leitores faciais
 
 | Equipamento | Integração |
 |---|---|
+| Hikvision (ex.: DS-K1T672MWF) | envio automático (ISAPI, biblioteca de faces 1, porta 1) |
 | Intelbras (linha Bio-T) | envio automático (API CGI) |
 | Control iD | envio automático (Access API, grupo de acesso 1) |
-| Hikvision (ex.: DS-K1T672MWF) | envio automático (ISAPI, biblioteca de faces 1, porta 1) |
-| Outros | exportação de fotos + planilha CSV, ou novo driver em `facial.go` |
+| Outros | exportação de fotos e planilha CSV, ou novo driver em `facial.go` |
 
-**Os drivers foram testados apenas com um simulador. Valide no equipamento real.**
-As passagens registradas pelos leitores faciais ainda não são importadas para o histórico.
+Cadastre cada leitor com nome, IP, usuário e senha do aparelho, use **Testar** e depois
+**Sincronizar moradores**. As passagens registradas pelos leitores faciais ainda **não** são
+importadas para o histórico.
 
-## Bloqueio por local
+### Antenas de tag veicular
 
-No cadastro do morador, desmarque os leitores faciais em que ele não pode entrar (ex.: Academia).
-A face é removida do leitor; se ele estiver sem comunicação, o sistema tenta novamente a cada minuto.
-Um leitor novo nasce liberado para todos: faça os bloqueios antes de clicar em "Sincronizar moradores".
-Faces cadastradas diretamente no aparelho, fora do sistema, não são removidas por aqui.
+- **Control iD iDUHF / iDUHF Lite** (a antena abre o portão sozinha): cadastre com IP, usuário e senha.
+  O sistema grava os veículos liberados, retira os bloqueados e importa as leituras para o histórico.
+- **Antena genérica TCP** que envia o número da tag em texto, uma por linha: cadastre como `IP:porta`.
+  O sistema apenas registra a leitura; não aciona o portão.
+- **Controladora ou outro software:** `POST /api/integracao/acesso` com o token mostrado em Equipamentos.
+- **Antena ligada por Wiegand a uma controladora:** não há integração. É preciso desenvolvê-la para o modelo.
 
-## Antenas de tag veicular
+**Se a antena Control iD não reconhecer um carro:** aproxime o veículo, abra o cadastro dele e, no campo
+"Leitura feita pela antena", escolha a leitura que apareceu. Ao trocar o número da tag, faça a leitura de novo.
 
-**Control iD iDUHF / iDUHF Lite** (a antena abre o portão sozinha): cadastre com o IP, usuário e senha dela.
-O sistema grava os veículos (usuários a partir de 800000001, regra de acesso `BlueVillage`), remove os bloqueados
-e importa as leituras para o histórico. Cadastros antigos feitos direto na antena não são apagados.
-Ainda não testado em antena real.
-
-- **Antena com TCP** que envia o número da tag como texto, uma por linha: cadastre em Equipamentos como `IP:porta`.
-- **Controladora ou outro software**: `POST /api/integracao/acesso` com o token mostrado em Equipamentos.
-- **Antena ligada por Wiegand a uma controladora**: o servidor não recebe a leitura e o cadastro feito aqui
-  não é gravado na controladora. É preciso uma integração específica para o modelo.
-
-Nas antenas genéricas o sistema apenas informa e registra; não aciona o portão.
 Zeros à esquerda e separadores do número da tag são ignorados.
+
+### Como o acesso é atualizado
+
+- **Bloquear em um local:** no cadastro do morador, desmarque o leitor (ex.: Academia).
+- **Bloquear tudo:** desmarque "Cadastro ativo". Vale para as faciais e para os veículos dele.
+- **Aparelho sem comunicação:** a alteração fica pendente e é reenviada a cada minuto.
+- **Aparelho desativado no sistema:** é atualizado quando for reativado.
+- **Exclusão:** só é concluída depois que o acesso é retirado dos aparelhos.
+- **Leitor novo:** nasce liberado para todos. Faça os bloqueios antes de sincronizar.
+- **Excluir um equipamento** não apaga o que está gravado nele. Desative os cadastros antes.
+
+Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são removidas por aqui.
 
 ## Backup
 
-- Menu **Backup**: baixar e restaurar (`.zip` com dados e fotos).
-- O backup é **manual**. Antes de cada restauração o sistema guarda uma cópia do estado atual em
-  `C:\ProgramData\BlueVillage\backups`. O arquivo contém dados pessoais: guarde em local restrito.
+- O backup é **manual**, em **Backup > Baixar backup agora**. Faça com frequência e guarde fora do servidor.
+- O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, equipamentos, bloqueios e histórico.
+- **Não inclui** a configuração do banco, a chave de criptografia nem o certificado.
+- Antes de cada restauração o sistema guarda uma cópia do estado atual em
+  `C:\ProgramData\BlueVillage\backups`.
+- A restauração substitui todos os dados. Se aparecer um aviso sobre algum aparelho, apague nele o
+  cadastro indicado.
+- O arquivo contém dados pessoais e biométricos: guarde em local de acesso restrito.
 
 ## Segurança
 
-- Senhas de login: hash bcrypt (não é possível recuperar).
-- Senhas do PostgreSQL (`config.json`) e dos leitores faciais (banco e backups): AES-256-GCM.
-  A chave fica em `secret.key`, protegida pela DPAPI do Windows e válida só neste computador.
-  Ao restaurar um backup em **outro servidor**, digite novamente as senhas dos leitores.
+- Senhas de login guardadas como hash bcrypt (não é possível recuperá-las).
+- Senhas do PostgreSQL e dos equipamentos criptografadas com AES-256-GCM. A chave (`secret.key`) é
+  protegida pela DPAPI do Windows e vale só naquele computador.
+- Na rede, a interface usa HTTPS (porta 8443).
+- Bloqueio de 5 minutos após 10 tentativas de login sem sucesso.
+- A integração de equipamentos (`/api/integracao/`) também aceita HTTP.
+- Use somente na rede interna. **Nunca exponha o sistema à internet.**
+- Fotos faciais são dados sensíveis (LGPD): colete o consentimento e restrinja o acesso.
 
-Na rede a interface usa HTTPS (porta 8443). Use somente na rede interna, nunca exposta à internet.
-A integração de equipamentos (`/api/integracao/`) também aceita HTTP.
-Fotos faciais são dados biométricos (LGPD): colete consentimento e restrinja o acesso.
+## Solução de problemas
+
+Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\ProgramData\BlueVillage`.
+
+| Problema | O que verificar |
+|---|---|
+| A página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
+| "Sem conexão com o banco de dados" | Serviço do PostgreSQL iniciado |
+| Outro computador não acessa | IP do servidor, rede Privada ou Domínio, portas 8080 e 8443 |
+| Aviso de certificado no cliente | Instalar o certificado no computador cliente |
+| Webcam não funciona no cliente | Acessar por `https://` com o certificado instalado |
+| Falha em facial ou antena | **Testar** em Equipamentos; conferir IP, usuário e senha |
+
+## Roteiro de testes
+
+1. O atalho aparece e o sistema volta sozinho depois de reiniciar o computador.
+2. **Testar** funciona em cada facial e antena.
+3. Um morador com foto é reconhecido nas faciais liberadas.
+4. Bloqueado na academia, ele não entra lá, mas entra nas demais.
+5. A tag do carro abre o portão e a leitura aparece no histórico.
+6. Depois de desativar o carro e a pessoa, ambos **não** têm mais acesso.
+7. Bloqueie alguém com a facial desligada, religue e confirme que o bloqueio chegou.
+8. O cliente acessa o servidor pela rede (se houver).
+9. Um backup é baixado e restaurado com os dados corretos.
 
 ## Desenvolvimento
 
-    BV_TEST_PG="localhost 5432 postgres SENHA" go test ./...
-    ./build.sh      # requer Go e NSIS; gera dist/BlueVillage-Setup.exe
+Go (versão indicada em `go.mod`), PostgreSQL e NSIS.
 
-O GitHub Actions gera o instalador a cada envio para `main` (aba Actions > Artifacts).
-Uma tag `v1.0.0` publica o instalador em Releases.
+    BV_TEST_PG="localhost 5432 postgres SENHA" go test ./...
+    ./build.sh      # gera dist/BlueVillage-Setup.exe
+
+A variável `BV_DATA` troca a pasta de dados. O GitHub Actions testa e gera o instalador a cada envio
+para `main` (aba Actions > Artifacts). Uma tag `v*` publica o instalador em Releases.
