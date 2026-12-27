@@ -74,3 +74,5 @@ dialog.confirm .actions{display:flex;justify-content:flex-end;gap:4px;margin-top
 .field-error{display:block;color:var(--red);font-size:12px;margin-top:3px}
 input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--red)}
 .file{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0}
+input.masked{-webkit-text-security:disc}
+.reveal{background:none;border:0;padding:3px 0;color:var(--title);font:600 12px "Segoe UI",system-ui,sans-serif;cursor:pointer}

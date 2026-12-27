@@ -43,6 +43,19 @@ const run = fn => async ev => {
   if (b && b.tagName === 'BUTTON') b.disabled = false;
 };
 const field = (label, name, value, props) => h('div', null, h('label', null, label), h('input', { name, value: value ?? '', ...props }));
+// Senha que o gerenciador do navegador não reconhece (senão ele sugere uma "senha forte").
+// É um campo de texto mascarado; onde o navegador não mascara, volta a ser campo de senha.
+function secretField(label, name, props) {
+  const masked = CSS.supports('-webkit-text-security', 'disc');
+  const input = h('input', { name, type: masked ? 'text' : 'password', className: masked ? 'masked' : '',
+    autocomplete: 'off', spellcheck: false, autocapitalize: 'off', 'data-lpignore': 'true', 'data-1p-ignore': 'true', ...props });
+  const toggle = h('button', { type: 'button', className: 'reveal', onclick: () => {
+    const hidden = toggle.textContent === 'Mostrar';
+    if (masked) input.classList.toggle('masked', !hidden); else input.type = hidden ? 'text' : 'password';
+    toggle.textContent = hidden ? 'Ocultar' : 'Mostrar';
+  } }, 'Mostrar');
+  return h('div', null, h('label', null, label), input, toggle);
+}
 const select = (label, name, value, options) => h('div', null, h('label', null, label),
   h('select', { name }, options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))));
 const check = (label, name, checked) => h('label', null, h('input', { type: 'checkbox', name, checked }), label);
@@ -167,7 +180,7 @@ async function render() {
   try { await pages[page][1](body, () => current === seq); } catch (e) { toast(e.message, true); }
 }
 function passwordModal() {
-  modal('Alterar minha senha', [field('Senha atual', 'current', '', { type: 'password', required: true }), field('Nova senha', 'new', '', { type: 'password', required: true, minLength: 6 })],
+  modal('Alterar minha senha', [secretField('Senha atual', 'current', { required: true }), secretField('Nova senha', 'new', { required: true, minLength: 6 })],
     async f => { await api('POST', 'password', f); me = await api('GET', 'me'); toast('Senha alterada.'); setTimeout(render, 0); });
 }
 
@@ -385,8 +398,8 @@ async function pageEmployees(el) {
   const roles = me.role === 'admin' ? [['porteiro', 'Porteiro'], ['supervisor', 'Supervisor'], ['admin', 'Administrador']] : [['porteiro', 'Porteiro']];
   const edit = e => modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
     h('div', { className: 'grid' }, field('Nome', 'name', e.name, { required: true }), field('CPF', 'cpf', e.cpf), field('Telefone', 'phone', e.phone),
-      field('Usuário de acesso', 'username', e.username, { required: true }),
-      field(e.id ? 'Nova senha (deixe vazio para manter)' : 'Senha', 'password', '', { type: 'password', autocomplete: 'new-password', required: !e.id }),
+      field('Usuário de acesso', 'username', e.username, { required: true, autocomplete: 'off' }),
+      secretField(e.id ? 'Nova senha (deixe vazio para manter)' : 'Senha', 'password', { required: !e.id }),
       select('Perfil', 'role', e.role, roles)),
     check('Ativo', 'active', e.id ? e.active : true),
   ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); me = await api('GET', 'me'); toast('Funcionário salvo.'); setTimeout(render, 0); });
@@ -406,8 +419,8 @@ async function pageDevices(el) {
   const admin = me.role === 'admin';
   const edit = d => modal(d.id ? 'Editar equipamento' : 'Novo equipamento', [
     h('div', { className: 'grid' }, field('Nome (ex.: Portaria entrada)', 'name', d.name, { required: true }), select('Tipo', 'type', d.type, deviceTypes),
-      field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário do equipamento', 'username', d.username),
-      field(d.id ? 'Senha (vazio = manter)' : 'Senha do equipamento', 'password', '', { type: 'password', autocomplete: 'new-password' })),
+      field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário do equipamento', 'username', d.username, { autocomplete: 'off' }),
+      secretField(d.id ? 'Senha (vazio = manter)' : 'Senha do equipamento', 'password')),
     check('Ativo', 'active', d.id ? d.active : true),
   ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),
