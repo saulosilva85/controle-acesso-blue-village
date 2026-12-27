@@ -4,11 +4,13 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/saulosilva85/controle-acesso-blue-village/internal/pareamento"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -308,7 +311,13 @@ func (a *App) network(w http.ResponseWriter, _ *http.Request, _ User) error {
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"urls": urls})
+	code := ""
+	if data, err := os.ReadFile(caPath()); err == nil {
+		if block, _ := pem.Decode(data); block != nil {
+			code = pareamento.Code(block.Bytes)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"urls": urls, "code": code})
 	return nil
 }
 

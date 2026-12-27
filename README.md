@@ -1,9 +1,9 @@
 # Blue Village Residence - Controle de Acesso
 
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
-abre em janela própria no servidor (e pelo navegador nos outros computadores) e guarda os dados em um banco PostgreSQL.
+abre em janela própria no servidor e na portaria (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.15.0**
+Versão atual: **1.16.0**
 
 > **Situação:** os testes automáticos usam aparelhos simulados. O sistema ainda não foi validado em um
 > Windows real nem nas faciais e antenas do condomínio. Siga o [roteiro de testes](#roteiro-de-testes)
@@ -24,9 +24,8 @@ Versão atual: **1.15.0**
 - Windows 64 bits no servidor.
 - PostgreSQL 14 ou superior instalado no servidor.
 - Servidor, faciais e antenas na mesma rede interna, de preferência com IP fixo.
-- Microsoft Edge WebView2 Runtime no servidor (já vem no Windows 11 e na maioria dos Windows 10; no
+- Microsoft Edge WebView2 Runtime em cada computador com o aplicativo (já vem no Windows 11 e na maioria dos Windows 10; no
   Windows Server pode ser preciso instalar pelo site da Microsoft).
-- Navegador atualizado (Chrome ou Edge) nos computadores clientes.
 
 ## Instalação
 
@@ -55,29 +54,34 @@ Use "Aplicativos instalados" do Windows. O banco de dados, a configuração e os
 **Um computador só:** instale nele e abra o atalho. Fechar a janela não para o sistema: o serviço
 continua atendendo as antenas e os leitores. O endereço http://localhost:8080 também funciona no navegador.
 
-**Servidor separado:** o computador da portaria (cliente) usa apenas o navegador. Não instale nele o
-sistema nem o PostgreSQL.
+**Servidor separado:** o computador da portaria (cliente) recebe só o aplicativo, sem PostgreSQL.
 
 No **servidor**: instale como acima, defina um IP fixo e deixe a rede do Windows como Privada ou Domínio.
 
-No **cliente**, uma única vez:
+No **computador da portaria**:
 
-1. Abra `http://IP-DO-SERVIDOR:8080/certificado` e baixe o arquivo (ou copie por pendrive o arquivo
-   `C:\ProgramData\BlueVillage\certificado-bluevillage.crt` do servidor).
-2. Clique duas vezes > **Instalar Certificado** > **Máquina Local** > **Colocar todos os certificados no
-   repositório a seguir** > **Autoridades de Certificação Raiz Confiáveis**.
-3. Feche e abra o navegador e acesse `https://IP-DO-SERVIDOR:8443`.
+1. Execute o mesmo `BlueVillage-Setup.exe` e escolha **Computador da portaria**.
+2. Abra o sistema e informe o IP do servidor.
+3. Compare o código mostrado com o do servidor (menu **Equipamentos**), confirme e responda **Sim** ao
+   Windows para instalar o certificado. Isso é feito uma única vez por usuário do Windows.
+
+Para mudar o IP depois: menu Iniciar > Blue Village > **Configurar servidor**. O endereço também é
+pedido automaticamente quando o servidor não responde. O computador da portaria não acessa o banco de
+dados diretamente: ele fala apenas com o servidor.
+
+**Pelo navegador** (opcional, em qualquer computador da rede): baixe o certificado em
+`http://IP-DO-SERVIDOR:8080/certificado`, instale em **Autoridades de Certificação Raiz Confiáveis**
+e acesse `https://IP-DO-SERVIDOR:8443`.
 
 Acesse pelo IP ou pelo nome do computador servidor. Outros nomes são recusados.
-Os endereços disponíveis aparecem em **Equipamentos**.
 
 ### Migração para um servidor novo
 
 1. No computador atual, baixe um backup.
 2. Instale o PostgreSQL e o sistema no servidor novo e restaure o backup.
 3. Digite novamente as senhas em cada equipamento.
-4. Instale o certificado do servidor novo nos clientes.
-5. Desinstale o sistema do computador antigo, para não haver dois servidores ativos.
+4. No computador antigo, execute o instalador e escolha **Computador da portaria** (ou desinstale),
+   para não haver dois servidores ativos. Informe nele o IP do servidor novo.
 
 ## Perfis
 
@@ -167,7 +171,7 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 | A janela ou a página não abre | Serviço "Blue Village - Controle de Acesso" iniciado em `services.msc` |
 | "Sem conexão com o banco de dados" | Serviço do PostgreSQL iniciado |
 | Outro computador não acessa | IP do servidor, rede Privada ou Domínio, portas 8080 e 8443 |
-| Aviso de certificado no cliente | Instalar o certificado no computador cliente |
+| Aviso de certificado na portaria | **Configurar servidor** e conectar novamente |
 | Webcam não funciona no cliente | Acessar por `https://` com o certificado instalado |
 | Falha em facial ou antena | **Testar** em Equipamentos; conferir IP, usuário e senha |
 
