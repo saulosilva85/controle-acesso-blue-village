@@ -5,6 +5,8 @@ let me = null, page = 'portaria', timer = null, stream = null;
 // cria elementos sem usar innerHTML (evita injeção de código)
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
+  // nenhum campo mostra sugestões do que já foi digitado
+  if (tag === 'input' || tag === 'form' || tag === 'select') e.setAttribute('autocomplete', 'off');
   for (const [k, v] of Object.entries(props || {})) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k in e) e[k] = v;
@@ -171,13 +173,13 @@ function box(title, fields, label, submit) {
 }
 function showLogin() {
   document.querySelectorAll('dialog').forEach(d => d.close());
-  box('Controle de Acesso', [field('Usuário', 'username', '', { required: true, autofocus: true }), field('Senha', 'password', '', { type: 'password', required: true })],
+  box('Controle de Acesso', [field('Usuário', 'username', '', { required: true, autofocus: true }), secretField('Senha', 'password', { required: true })],
     'Entrar', async f => { await api('POST', 'login', f); await start(); });
 }
 function showSetup() {
   box('Configurar banco de dados', [
     field('Servidor PostgreSQL', 'host', 'localhost'), field('Porta', 'port', '5432'),
-    field('Usuário do PostgreSQL', 'user', 'postgres'), field('Senha do PostgreSQL', 'password', '', { type: 'password' }),
+    field('Usuário do PostgreSQL', 'user', 'postgres'), secretField('Senha do PostgreSQL', 'password'),
     field('Nome do banco', 'database', 'bluevillage')],
     'Conectar e criar banco', async f => { await api('POST', 'setup', f); toast('Banco configurado. Entre com o usuário admin.'); showLogin(); });
 }
@@ -195,23 +197,27 @@ async function start() {
 
 // ---------- layout ----------
 const pages = {
-  portaria: ['Portaria', pagePortaria], moradores: ['Moradores', pageResidents], veiculos: ['Veículos', pageVehicles],
-  acessos: ['Histórico de acessos', pageEvents], funcionarios: ['Funcionários', pageEmployees, ['admin', 'supervisor']],
-  equipamentos: ['Equipamentos', pageDevices, ['admin']], backup: ['Backup', pageBackup, ['admin']],
-  logs: ['Logs', pageLogs, ['admin']],
+  portaria: ['Portaria', pagePortaria], moradores: ['Moradores', pageResidents, 'moradores'], veiculos: ['Veículos', pageVehicles, 'veiculos'],
+  acessos: ['Histórico de acessos', pageEvents, 'historico'], funcionarios: ['Funcionários', pageEmployees, 'funcionarios'],
+  equipamentos: ['Equipamentos', pageDevices, 'admin'], backup: ['Backup', pageBackup, 'admin'],
+  logs: ['Logs', pageLogs, 'admin'],
 };
+// o administrador pode tudo; os demais, o que o perfil permitir
+const can = p => me.role === 'admin' || me.permissions.includes(p);
 let seq = 0;
 async function render() {
   clearInterval(timer);
   const current = ++seq;
-  const allowed = Object.entries(pages).filter(([, p]) => !p[2] || p[2].includes(me.role));
+  try { me = await api('GET', 'me'); } catch (e) { if (me) toast(e.message, true); else return; } // permissões sempre atuais
+  if (current !== seq) return;
+  const allowed = Object.entries(pages).filter(([, p]) => !p[2] || can(p[2]));
   if (!allowed.some(([k]) => k === page)) page = 'portaria';
   const main = h('main', null, h('h1', null, pages[page][0]));
   if (me.default_password) main.prepend(h('div', { className: 'warn' }, 'O usuário admin ainda usa a senha padrão. ', btn('Alterar agora', passwordModal)));
   $root.replaceChildren(h('div', { className: 'layout' },
     h('nav', null, h('img', { src: 'logo.png', alt: 'Blue Village Residence' }),
       allowed.map(([k, p]) => h('button', { className: k === page ? 'on' : '', onclick: () => { page = k; render(); } }, p[0])),
-      h('div', { className: 'who' }, h('div', null, me.name + ' (' + me.role + ')'),
+      h('div', { className: 'who' }, h('div', null, me.name + ' (' + me.role_name + ')'),
         btn('Senha', passwordModal, 'alt'), btn('Sair', async () => { await api('POST', 'logout'); me = null; showLogin(); }, 'alt'))),
     main));
   const body = h('div', null);
@@ -328,7 +334,10 @@ async function pagePortaria(el, alive) {
       h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied]]
         .map(([t, v]) => h('div', { className: 'card' }, t, h('b', null, String(v))))),
       s.unknown.length ? h('div', { className: 'warn' }, h('b', null, 'Tags lidas sem cadastro: '),
-        s.unknown.map(u => btn(u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')', () => vehicleModal(/^[CU]:/.test(u.tag) ? { antenna_code: u.tag } : { tag: u.tag }), 'alt'))) : '',
+        s.unknown.map(u => {
+          const text = u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')';
+          return can('veiculos_editar') ? btn(text, () => vehicleModal(/^[CU]:/.test(u.tag) ? { antenna_code: u.tag } : { tag: u.tag }), 'alt') : h('span', null, ' ' + text + ' ');
+        })) : '',
       h('h2', null, 'Últimas leituras das antenas'), table(eventCols, eventRows(ev.slice(0, 20))));
   };
   await load();
@@ -363,13 +372,13 @@ function searchList(el, placeholder, newLabel, onNew, load) {
     if (mine === n) list.replaceChildren(content);
   };
   const input = h('input', { placeholder, oninput: () => { clearTimeout(t); t = setTimeout(() => refresh(input.value).catch(e => toast(e.message, true)), 250); } });
-  el.append(h('div', { className: 'bar' }, input, btn(newLabel, onNew)), list);
+  el.append(h('div', { className: 'bar' }, input, newLabel && btn(newLabel, onNew)), list);
   return refresh('');
 }
 
 // ---------- moradores ----------
 async function pageResidents(el) {
-  await searchList(el, 'Buscar por nome, CPF, bloco ou apartamento', 'Novo morador', () => residentModal({}), async q => {
+  await searchList(el, 'Buscar por nome, CPF, bloco ou apartamento', can('moradores_editar') && 'Novo morador', () => residentModal({}), async q => {
     const l = await api('GET', 'residents?q=' + encodeURIComponent(q));
     return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Acesso', 'Facial', 'Situação', ''], l.map(r => [
       r.name, r.block, r.apartment, r.phone, String(r.vehicles),
@@ -377,8 +386,8 @@ async function pageResidents(el) {
       !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
         h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
       r.active ? 'Ativo' : h('span', { className: 'no' }, 'Inativo'),
-      h('div', null, btn('Editar', () => residentModal(r), 'alt'), btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
-        me.role !== 'porteiro' && btn('Excluir', async () => {
+      h('div', null, can('moradores_editar') && btn('Editar', () => residentModal(r), 'alt'), can('veiculos_editar') && btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
+        me.role === 'admin' && btn('Excluir', async () => {
           if (!await confirmBox('Excluir morador', 'Excluir ' + r.name + ' e os veículos vinculados? Esta ação não pode ser desfeita.', 'Excluir')) return;
           try { await api('DELETE', 'residents/' + r.id); toast('Morador excluído.'); } finally { render(); }
         }, 'danger'))]));
@@ -445,12 +454,12 @@ async function residentModal(r) {
 
 // ---------- veículos ----------
 async function pageVehicles(el) {
-  await searchList(el, 'Buscar por placa, tag, modelo ou morador', 'Novo veículo', () => vehicleModal({}), async q => {
+  await searchList(el, 'Buscar por placa, tag, modelo ou morador', can('veiculos_editar') && 'Novo veículo', () => vehicleModal({}), async q => {
     const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
     return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
       v.plate, v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
       v.active ? 'Ativo' : h('span', { className: 'no' }, 'Bloqueado'),
-      h('div', null, btn('Editar', () => vehicleModal(v), 'alt'), btn('Excluir', async () => {
+      h('div', null, can('veiculos_editar') && btn('Editar', () => vehicleModal(v), 'alt'), me.role === 'admin' && btn('Excluir', async () => {
         if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '?', 'Excluir')) return;
         try { await api('DELETE', 'vehicles/' + v.id); } finally { render(); }
       }, 'danger'))]));
@@ -484,21 +493,41 @@ async function vehicleModal(v) {
 
 // ---------- funcionários ----------
 async function pageEmployees(el) {
-  const l = await api('GET', 'employees');
-  const roles = me.role === 'admin' ? [['porteiro', 'Porteiro'], ['supervisor', 'Supervisor'], ['admin', 'Administrador']] : [['porteiro', 'Porteiro']];
+  const [l, { profiles, permissions }] = await Promise.all([api('GET', 'employees'), api('GET', 'profiles')]);
+  const admin = me.role === 'admin';
+  const roles = profiles.filter(p => p.assignable).map(p => [p.key, p.name]);
+  const profileName = key => (profiles.find(p => p.key === key) || { name: key }).name;
   const edit = e => modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
     h('div', { className: 'grid' }, field('Nome', 'name', e.name, { required: true }), field('CPF', 'cpf', e.cpf), field('Telefone', 'phone', e.phone),
-      field('Usuário de acesso', 'username', e.username, { required: true, autocomplete: 'off' }),
+      field('Usuário de acesso', 'username', e.username, { required: true }),
       secretField(e.id ? 'Nova senha (deixe vazio para manter)' : 'Senha', 'password', { required: !e.id }),
-      select('Perfil', 'role', e.role, roles)),
+      select('Perfil', 'role', e.role || 'porteiro', roles)),
     check('Ativo', 'active', e.id ? e.active : true),
-  ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); me = await api('GET', 'me'); toast('Funcionário salvo.'); setTimeout(render, 0); });
-  el.append(h('div', { className: 'bar' }, btn('Novo funcionário', () => edit({}))),
-    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, e.role, e.phone, e.active ? 'Ativo' : 'Inativo',
-      h('div', null, (me.role === 'admin' || e.role === 'porteiro') && btn('Editar', () => edit(e), 'alt'),
-        me.role === 'admin' && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
+  ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); toast('Funcionário salvo.'); setTimeout(render, 0); });
+  el.append(h('div', { className: 'bar' }, roles.length && btn('Novo funcionário', () => edit({}))),
+    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, e.active ? 'Ativo' : 'Inativo',
+      h('div', null, roles.some(r => r[0] === e.role) && btn('Editar', () => edit(e), 'alt'),
+        admin && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
           if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema.', 'Excluir')) return;
           await api('DELETE', 'employees/' + e.id); toast('Funcionário excluído.'); render();
+        }, 'danger'))])));
+  if (!admin) return;
+
+  const editProfile = p => modal(p.key ? 'Editar perfil' : 'Novo perfil', [
+    field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40 }),
+    h('p', { className: 'muted' }, 'Marque o que este perfil pode fazer. A tela da Portaria é liberada para todos. Excluir, Equipamentos, Backup e Logs são exclusivos do Administrador.'),
+    permissions.map(x => check(x.label, 'perm_' + x.key, (p.permissions || []).includes(x.key))),
+  ], async f => {
+    await api(p.key ? 'PUT' : 'POST', 'profiles' + (p.key ? '/' + p.key : ''), { name: f.name, permissions: permissions.filter(x => f['perm_' + x.key]).map(x => x.key) });
+    toast('Perfil salvo.'); setTimeout(render, 0);
+  });
+  el.append(h('h2', null, 'Perfis de acesso'), h('div', { className: 'bar' }, btn('Novo perfil', () => editProfile({}))),
+    table(['Perfil', 'Pode fazer', ''], profiles.map(p => [p.name,
+      p.key === 'admin' ? 'Acesso total ao sistema' : permissions.filter(x => p.permissions.includes(x.key)).map(x => x.label).join(', ') || 'Somente a portaria',
+      h('div', null, p.key !== 'admin' && btn('Editar', () => editProfile(p), 'alt'),
+        !p.builtin && btn('Excluir', async () => {
+          if (!await confirmBox('Excluir perfil', 'Excluir o perfil ' + p.name + '?', 'Excluir')) return;
+          await api('DELETE', 'profiles/' + p.key); toast('Perfil excluído.'); render();
         }, 'danger'))])));
 }
 

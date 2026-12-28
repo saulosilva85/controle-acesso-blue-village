@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.20.1**
+Versão atual: **1.21.0**
 
 > **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
 > eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do
@@ -115,17 +115,19 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
 
 ## Perfis
 
+Em **Funcionários → Perfis de acesso**, o administrador escolhe o que cada perfil pode fazer e pode criar
+perfis novos. A instalação começa assim:
+
 | Ação | Porteiro | Supervisor | Administrador |
 |---|:---:|:---:|:---:|
-| Portaria e histórico de acessos | sim | sim | sim |
-| Cadastrar e editar moradores | sim | sim | sim |
-| Cadastrar, editar e excluir veículos | sim | sim | sim |
-| Excluir moradores | não | sim | sim |
-| Cadastrar e editar porteiros | não | sim | sim |
-| Cadastrar supervisores e administradores | não | não | sim |
-| Excluir funcionários | não | não | sim |
-| Equipamentos, backup e logs | não | não | sim |
+| Portaria (com as últimas leituras) | sim | sim | sim |
+| Consultar moradores e veículos | sim | sim | sim |
+| Cadastrar e editar moradores e veículos | não | sim | sim |
+| Ver histórico de acessos | não | não | sim |
+| Cadastrar e editar funcionários | não | sim (só porteiros) | sim |
 
+Sempre exclusivos do Administrador: **excluir** qualquer cadastro, gerenciar perfis, equipamentos, backup
+e logs. Quem não é administrador só cadastra funcionários em um perfil com menos permissões que o seu.
 O usuário `admin` não pode ser excluído, e ninguém exclui o próprio usuário.
 
 ## Equipamentos

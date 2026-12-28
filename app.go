@@ -26,11 +26,13 @@ import (
 var webFS embed.FS
 
 type User struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Username        string `json:"username"`
-	Role            string `json:"role"`
-	DefaultPassword bool   `json:"default_password"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Username        string   `json:"username"`
+	Role            string   `json:"role"`
+	DefaultPassword bool     `json:"default_password"`
+	RoleName        string   `json:"role_name"`
+	Permissions     []string `json:"permissions"`
 }
 
 type session struct {
@@ -116,8 +118,9 @@ func decode(r *http.Request, v any) error {
 
 type handler func(w http.ResponseWriter, r *http.Request, u User) error
 
-// auth exige sessão válida e um dos perfis informados (vazio = qualquer perfil).
-func (a *App) auth(h handler, roles ...string) http.HandlerFunc {
+// auth exige sessão válida e uma das permissões informadas (vazio = qualquer perfil;
+// adminRole = somente o administrador).
+func (a *App) auth(h handler, need ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/backup/restore" {
 			a.restore.RLock()
@@ -128,7 +131,7 @@ func (a *App) auth(h handler, roles ...string) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		if len(roles) > 0 && !strings.Contains(" "+strings.Join(roles, " ")+" ", " "+u.Role+" ") {
+		if len(need) > 0 && !u.can(need...) {
 			writeErr(w, httpError{403, "Seu perfil não tem permissão para esta operação."})
 			return
 		}
@@ -167,6 +170,14 @@ func (a *App) currentUser(r *http.Request) (u User, err error) {
 		return u, httpError{503, "Banco de dados indisponível. Tente novamente em instantes."}
 	}
 	u.DefaultPassword = u.Username == "admin" && hash == defaultAdminHash
+	u.RoleName, u.Permissions, err = a.profile(r.Context(), u.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		u.RoleName, u.Permissions, err = u.Role, []string{}, nil // perfil ausente: só a portaria
+	}
+	if err != nil {
+		log.Println("banco:", err)
+		return u, httpError{503, "Banco de dados indisponível. Tente novamente em instantes."}
+	}
 	return u, nil
 }
 

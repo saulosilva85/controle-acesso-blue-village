@@ -20,12 +20,23 @@ CREATE TABLE IF NOT EXISTS employees (
   name TEXT NOT NULL,
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','supervisor','porteiro')),
+  role TEXT NOT NULL,
   cpf TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_role_check;
+CREATE TABLE IF NOT EXISTS profiles (
+  key TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  permissions TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO profiles(key,name,permissions) VALUES
+  ('admin','Administrador',''),
+  ('supervisor','Supervisor','moradores,moradores_editar,veiculos,veiculos_editar,funcionarios'),
+  ('porteiro','Porteiro','moradores,veiculos')
+  ON CONFLICT (key) DO NOTHING;
 CREATE TABLE IF NOT EXISTS residents (
   id BIGSERIAL PRIMARY KEY,
   name TEXT NOT NULL,
@@ -105,7 +116,7 @@ CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at DESC);
 `
 
 // Ordem respeita as chaves estrangeiras (usada no backup/restauração).
-var tables = []string{"employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "vehicle_sync", "events"}
+var tables = []string{"profiles", "employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "vehicle_sync", "events"}
 
 func buildDSN(host, port, user, pass, db string) string {
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=prefer"}

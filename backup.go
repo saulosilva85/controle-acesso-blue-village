@@ -142,11 +142,17 @@ func (a *App) restoreData(ctx context.Context, data []byte) error {
 		return err
 	}
 	defer tx.Rollback(ctx) // qualquer erro mantém os dados atuais
+	// backup de versão anterior não traz perfis: mantém os atuais
+	if _, err := z.Open("profiles.json"); err == nil {
+		if _, err := tx.Exec(ctx, "TRUNCATE profiles"); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, "TRUNCATE vehicle_sync,access_blocks,sync_status,events,vehicles,devices,residents,employees RESTART IDENTITY"); err != nil {
 		return err
 	}
 	for _, t := range tables {
-		if _, err := z.Open(t + ".json"); err != nil && (t == "access_blocks" || t == "vehicle_sync") {
+		if _, err := z.Open(t + ".json"); err != nil && (t == "access_blocks" || t == "vehicle_sync" || t == "profiles") {
 			continue // backup de versão anterior, sem essa tabela
 		}
 		rows, err := read(t + ".json")
@@ -156,7 +162,7 @@ func (a *App) restoreData(ctx context.Context, data []byte) error {
 		if _, err := tx.Exec(ctx, "INSERT INTO "+t+" SELECT * FROM json_populate_recordset(NULL::"+t+", $1::json)", string(rows)); err != nil {
 			return bad("Falha ao restaurar " + t + ": " + err.Error())
 		}
-		if t != "sync_status" && t != "access_blocks" && t != "vehicle_sync" {
+		if t != "sync_status" && t != "access_blocks" && t != "vehicle_sync" && t != "profiles" {
 			if _, err := tx.Exec(ctx, "SELECT setval(s, greatest((SELECT coalesce(max(id),0)+1 FROM "+t+"), nextval(s)), false) FROM (SELECT pg_get_serial_sequence('"+t+"','id')::regclass AS s) q"); err != nil {
 				return err
 			}

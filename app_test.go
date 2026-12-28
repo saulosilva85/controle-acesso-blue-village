@@ -412,6 +412,55 @@ func TestSistema(t *testing.T) {
 	req("PUT", "/api/employees/9999", map[string]any{"name": "Z", "username": "z", "password": "segredo1", "role": "porteiro", "active": true}, 404)
 	req("PUT", "/api/employees/1", map[string]any{"name": "Administrador", "username": "outro", "role": "admin", "active": true}, 400)
 
+	// perfis: consulta, edição e exclusão
+	morador := map[string]any{"name": "Perfil Teste", "apartment": "1", "active": true}
+	req("POST", "/api/employees", map[string]any{"name": "Vigia", "username": "vigia", "password": "segredo1", "role": "porteiro", "active": true}, 200)
+	req("POST", "/api/employees", map[string]any{"name": "Chefe", "username": "chefe", "password": "segredo1", "role": "supervisor", "active": true}, 200)
+	req("POST", "/api/profiles", map[string]any{"name": "Zelador", "permissions": []string{"veiculos_editar", "invalida"}}, 200)
+	req("POST", "/api/profiles", map[string]any{"name": "zelador"}, 400)
+	req("PUT", "/api/profiles/admin", map[string]any{"name": "A"}, 400)
+	req("DELETE", "/api/profiles/porteiro", nil, 400)
+	var lista struct {
+		Profiles []struct {
+			Key, Name   string
+			Permissions []string
+		}
+	}
+	if err := json.Unmarshal(req("GET", "/api/profiles", nil, 200), &lista); err != nil {
+		t.Fatal(err)
+	}
+	zelador := lista.Profiles[len(lista.Profiles)-1]
+	if zelador.Name != "Zelador" || len(zelador.Permissions) != 2 {
+		t.Fatalf("perfil novo: %+v", zelador)
+	}
+	req("POST", "/api/employees", map[string]any{"name": "Ze", "username": "ze", "password": "segredo1", "role": zelador.Key, "active": true}, 200)
+	req("DELETE", "/api/profiles/"+zelador.Key, nil, 400) // em uso
+
+	req("POST", "/api/login", map[string]string{"username": "vigia", "password": "segredo1"}, 200)
+	req("GET", "/api/residents", nil, 200)
+	req("GET", "/api/vehicles", nil, 200)
+	req("POST", "/api/residents", morador, 403)
+	req("PUT", "/api/residents/1", morador, 403)
+	req("DELETE", "/api/residents/1", nil, 403)
+	req("POST", "/api/vehicles", map[string]any{}, 403)
+	req("DELETE", "/api/vehicles/1", nil, 403)
+	req("GET", "/api/employees", nil, 403)
+	req("GET", "/api/profiles", nil, 403)
+
+	req("POST", "/api/login", map[string]string{"username": "chefe", "password": "segredo1"}, 200)
+	req("POST", "/api/residents", morador, 200)
+	req("DELETE", "/api/residents/1", nil, 403)
+	req("DELETE", "/api/vehicles/1", nil, 403)
+	req("POST", "/api/profiles", map[string]any{"name": "Outro"}, 403)
+	req("POST", "/api/employees", map[string]any{"name": "N", "username": "n1", "password": "segredo1", "role": "supervisor", "active": true}, 403)
+	req("POST", "/api/employees", map[string]any{"name": "N", "username": "n2", "password": "segredo1", "role": "porteiro", "active": true}, 200)
+
+	req("POST", "/api/login", map[string]string{"username": "ze", "password": "segredo1"}, 200)
+	req("GET", "/api/vehicles", nil, 200)
+	req("GET", "/api/residents", nil, 200) // precisa escolher o morador do veículo
+	req("POST", "/api/residents", morador, 403)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+
 	// registro de atividades
 	req("GET", "/api/logs?date=", nil, 200)
 	req("GET", "/api/logs?date="+time.Now().Format("2006-01-02"), nil, 200)

@@ -77,22 +77,27 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	if e.Name == "" || e.Username == "" {
 		return bad("Informe nome e usuário.")
 	}
-	if e.Role != "admin" && e.Role != "supervisor" && e.Role != "porteiro" {
+	roleName, rolePerms, err := a.profile(r.Context(), e.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return bad("Perfil inválido.")
+	} else if err != nil {
+		return err
 	}
 	if (id == 0 || e.Password != "") && (len(e.Password) < 6 || len(e.Password) > 72) {
 		return bad("A senha deve ter de 6 a 72 caracteres.")
 	}
-	if u.Role == "supervisor" {
-		// Supervisor gerencia apenas porteiros.
-		if e.Role != "porteiro" {
-			return httpError{403, "Supervisor só pode cadastrar porteiros."}
+	// quem não é administrador só cadastra quem tem menos permissões que ele
+	if !u.manages(e.Role, rolePerms) {
+		return httpError{403, "Seu perfil não permite cadastrar funcionários com o perfil " + roleName + "."}
+	}
+	if id != 0 && u.Role != adminRole {
+		var role string
+		if err := a.pool().QueryRow(r.Context(), "SELECT role FROM employees WHERE id=$1", id).Scan(&role); err != nil {
+			return httpError{404, "Funcionário não encontrado."}
 		}
-		if id != 0 {
-			var role string
-			if err := a.pool().QueryRow(r.Context(), "SELECT role FROM employees WHERE id=$1", id).Scan(&role); err != nil || role != "porteiro" {
-				return httpError{403, "Supervisor só pode alterar porteiros."}
-			}
+		_, current, err := a.profile(r.Context(), role)
+		if err != nil || !u.manages(role, current) {
+			return httpError{403, "Seu perfil não permite alterar este funcionário."}
 		}
 	}
 	if id == u.ID && (!e.Active || e.Role != u.Role) {
@@ -117,7 +122,6 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 		}
 		hash = string(h)
 	}
-	var err error
 	if id == 0 {
 		_, err = a.pool().Exec(r.Context(), "INSERT INTO employees(name,username,password_hash,role,cpf,phone,active) VALUES($1,$2,$3,$4,$5,$6,$7)",
 			e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active)
@@ -441,15 +445,19 @@ func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) erro
 
 // ---- acessos ----
 
-func (a *App) listEvents(w http.ResponseWriter, r *http.Request, _ User) error {
-	day := r.URL.Query().Get("date")
+func (a *App) listEvents(w http.ResponseWriter, r *http.Request, u User) error {
+	// sem a permissão de histórico, só as últimas leituras mostradas na portaria
+	day, limit := r.URL.Query().Get("date"), 500
+	if !u.can(permHistory) {
+		day, limit = "", 20
+	}
 	if day != "" {
 		if _, err := time.Parse("2006-01-02", day); err != nil {
 			return bad("Data inválida.")
 		}
 	}
 	return a.queryJSON(w, r.Context(), `SELECT id,at,source,credential,allowed,description FROM events
-	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT 500`, day)
+	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT $2`, day, limit)
 }
 
 func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
@@ -467,25 +475,29 @@ func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
 }
 
 func (a *App) registerAPI(mux *http.ServeMux) {
-	const adm, sup = "admin", "supervisor"
+	const adm = adminRole // exclusões e configurações: somente o administrador
 	mux.HandleFunc("GET /api/me", a.auth(func(w http.ResponseWriter, _ *http.Request, u User) error { writeJSON(w, 200, u); return nil }))
 	mux.HandleFunc("POST /api/password", a.auth(a.changePassword))
 	mux.HandleFunc("GET /api/summary", a.auth(a.summary))
-	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, adm, sup))
-	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, adm, sup))
-	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, adm, sup))
+	mux.HandleFunc("GET /api/profiles", a.auth(a.listProfiles, permEmployees))
+	mux.HandleFunc("POST /api/profiles", a.auth(a.saveProfile, adm))
+	mux.HandleFunc("PUT /api/profiles/{key}", a.auth(a.saveProfile, adm))
+	mux.HandleFunc("DELETE /api/profiles/{key}", a.auth(a.deleteProfile, adm))
+	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, permEmployees))
+	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, permEmployees))
+	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, permEmployees))
 	mux.HandleFunc("DELETE /api/employees/{id}", a.auth(a.deleteEmployee, adm))
-	mux.HandleFunc("GET /api/residents", a.auth(a.listResidents))
-	mux.HandleFunc("GET /api/residents/{id}/photo", a.auth(a.residentPhoto))
-	mux.HandleFunc("POST /api/residents", a.auth(a.saveResident))
-	mux.HandleFunc("PUT /api/residents/{id}", a.auth(a.saveResident))
-	mux.HandleFunc("DELETE /api/residents/{id}", a.auth(a.deleteResident, adm, sup))
-	mux.HandleFunc("GET /api/vehicles", a.auth(a.listVehicles))
-	mux.HandleFunc("POST /api/vehicles", a.auth(a.saveVehicle))
-	mux.HandleFunc("PUT /api/vehicles/{id}", a.auth(a.saveVehicle))
-	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle))
+	mux.HandleFunc("GET /api/residents", a.auth(a.listResidents, permResidents, permVehiclesEdit))
+	mux.HandleFunc("GET /api/residents/{id}/photo", a.auth(a.residentPhoto, permResidents))
+	mux.HandleFunc("POST /api/residents", a.auth(a.saveResident, permResidentsEdit))
+	mux.HandleFunc("PUT /api/residents/{id}", a.auth(a.saveResident, permResidentsEdit))
+	mux.HandleFunc("DELETE /api/residents/{id}", a.auth(a.deleteResident, adm))
+	mux.HandleFunc("GET /api/vehicles", a.auth(a.listVehicles, permVehicles))
+	mux.HandleFunc("POST /api/vehicles", a.auth(a.saveVehicle, permVehiclesEdit))
+	mux.HandleFunc("PUT /api/vehicles/{id}", a.auth(a.saveVehicle, permVehiclesEdit))
+	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle, adm))
 	mux.HandleFunc("GET /api/events", a.auth(a.listEvents))
-	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints))
+	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints, permResidents))
 	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm))
 	mux.HandleFunc("POST /api/devices", a.auth(a.saveDevice, adm))
 	mux.HandleFunc("PUT /api/devices/{id}", a.auth(a.saveDevice, adm))
