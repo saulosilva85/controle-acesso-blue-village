@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.16.1**
+Versão atual: **1.16.2**
 
 > **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
 > eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do

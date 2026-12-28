@@ -475,12 +475,12 @@ async function pageDevices(el) {
           await api('DELETE', 'devices/' + d.id); render();
         }, 'danger'))])));
   if (admin) {
-    const { urls, code } = await api('GET', 'network');
+    const { ips, code } = await api('GET', 'network');
     el.append(h('div', { className: 'card' }, h('h2', null, 'Acesso por outros computadores'),
-      urls.length ? [h('p', null, 'No computador da portaria, execute o instalador, escolha "Computador Cliente" e informe o IP deste servidor:'),
-        urls.map(u => h('p', null, h('code', null, u))),
+      ips.length ? [h('p', null, 'No outro computador, execute o instalador, escolha "Computador Cliente" e informe o IP deste servidor:'),
+        ips.map(ip => h('p', null, h('code', null, ip))),
         h('p', null, 'Código de conferência: ', h('code', null, code)),
-        h('p', { className: 'muted' }, 'Para acessar por um navegador em vez do aplicativo, instale antes o certificado.'),
+        h('p', { className: 'muted' }, 'Pelo navegador (opcional): instale o certificado e acesse https://IP:8443.'),
         btn('Baixar certificado', () => saveFile('/certificado', 'certificado-bluevillage.crt'), 'alt')]
         : h('p', { className: 'muted' }, 'Acesso pela rede indisponível. Verifique a conexão do servidor e o arquivo de log.')));
     const { token } = await api('GET', 'integration');

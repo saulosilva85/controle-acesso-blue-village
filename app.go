@@ -295,21 +295,47 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) httpsPort() string { a.mu.RLock(); defer a.mu.RUnlock(); return a.tlsPort }
 
-// network informa os endereços que os computadores clientes podem usar.
+// virtualAdapter reconhece placas de máquinas virtuais, que os outros computadores não alcançam.
+func virtualAdapter(name string, mac net.HardwareAddr) bool {
+	n := strings.ToLower(name)
+	for _, w := range []string{"virtualbox", "vmware", "vethernet", "docker"} {
+		if strings.Contains(n, w) {
+			return true
+		}
+	}
+	// placa "host-only" do VirtualBox, que o Windows costuma chamar apenas de "Ethernet 2"
+	return strings.HasPrefix(mac.String(), "0a:00:27")
+}
+
+// lanAddresses lista os IPs deste computador na rede local.
+func lanAddresses() []string {
+	all, real := []string{}, []string{}
+	interfaces, _ := net.Interfaces()
+	for _, i := range interfaces {
+		if i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+				all = append(all, n.IP.String())
+				if !virtualAdapter(i.Name, i.HardwareAddr) {
+					real = append(real, n.IP.String())
+				}
+			}
+		}
+	}
+	if len(real) == 0 {
+		return all
+	}
+	return real
+}
+
+// network informa o IP e o código que os computadores clientes precisam.
 func (a *App) network(w http.ResponseWriter, _ *http.Request, _ User) error {
-	urls := []string{}
-	if port := a.httpsPort(); port != "" {
-		names, ips := localNames()
-		for _, ip := range ips {
-			if !ip.IsLoopback() {
-				urls = append(urls, "https://"+net.JoinHostPort(ip.String(), port))
-			}
-		}
-		for _, n := range names {
-			if n != "localhost" {
-				urls = append(urls, "https://"+net.JoinHostPort(n, port))
-			}
-		}
+	ips := []string{}
+	if a.httpsPort() != "" {
+		ips = lanAddresses()
 	}
 	code := ""
 	if data, err := os.ReadFile(caPath()); err == nil {
@@ -317,7 +343,7 @@ func (a *App) network(w http.ResponseWriter, _ *http.Request, _ User) error {
 			code = pareamento.Code(block.Bytes)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"urls": urls, "code": code})
+	writeJSON(w, 200, map[string]any{"ips": ips, "code": code})
 	return nil
 }
 
