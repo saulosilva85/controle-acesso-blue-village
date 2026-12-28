@@ -59,6 +59,10 @@ func (a *App) saveBackupFile(ctx context.Context, prefix string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	return a.saveBackupIn(ctx, dir, prefix)
+}
+
+func (a *App) saveBackupIn(ctx context.Context, dir, prefix string) error {
 	var buf bytes.Buffer
 	if err := a.writeBackup(ctx, &buf); err != nil {
 		return err
@@ -67,7 +71,7 @@ func (a *App) saveBackupFile(ctx context.Context, prefix string) error {
 	if err := writeFileAtomic(name, buf.Bytes()); err != nil {
 		return err
 	}
-	// mantém as 30 cópias de segurança mais recentes
+	// mantém as 30 cópias mais recentes de cada tipo
 	old, _ := filepath.Glob(filepath.Join(dir, prefix+"-*.zip"))
 	sort.Strings(old)
 	for len(old) > 30 {

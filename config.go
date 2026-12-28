@@ -18,6 +18,7 @@ type Config struct {
 	ListenTLS        string `json:"listen_tls"` // HTTPS para os computadores da rede
 	DatabaseURL      string `json:"database_url"`
 	IntegrationToken string `json:"integration_token"`
+	ExitBackupDir    string `json:"exit_backup_dir,omitempty"` // backup ao sair; vazio = desativado
 }
 
 func dataDir() string {

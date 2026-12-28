@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 !include "nsDialogs.nsh"
 !ifndef VERSION
-  !define VERSION "1.16.2"
+  !define VERSION "1.18.0"
 !endif
 Name "Blue Village - Controle de Acesso"
 OutFile "..\dist\BlueVillage-Setup.exe"

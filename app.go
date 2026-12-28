@@ -51,6 +51,7 @@ type App struct {
 	lastRead map[string]time.Time
 	tlsPort  string   // preenchido quando o HTTPS está no ar
 	locks    sync.Map // um envio por vez em cada aparelho
+	exitMu   sync.Mutex
 }
 
 func newApp(ctx context.Context, cfg Config) *App {

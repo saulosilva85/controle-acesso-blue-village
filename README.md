@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.16.2**
+Versão atual: **1.18.0**
 
 > **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
 > eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do
@@ -18,7 +18,7 @@ Versão atual: **1.16.2**
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
 - **Funcionários:** usuários do sistema e seus perfis.
 - **Equipamentos:** leitores faciais, antenas, endereços de rede e integração.
-- **Backup:** baixar e restaurar.
+- **Backup:** baixar, restaurar e gravar automaticamente ao sair.
 
 ## Funciona sem internet
 
@@ -169,7 +169,13 @@ Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são r
 
 ## Backup
 
-- O backup é **manual**, em **Backup > Baixar backup agora**, escolhendo a pasta onde salvar. Faça com frequência e guarde fora do servidor.
+- **Manual:** em **Backup > Baixar backup agora**, escolhendo a pasta onde salvar.
+- **Ao sair (opcional):** em **Backup > Backup automático ao sair**, o administrador escolhe uma pasta
+  **do servidor**. Quando um funcionário clica em **Sair**, o backup é gravado nela, com uma barra de
+  andamento. São mantidos os 30 mais recentes (`saida-bluevillage-*.zip`). Fechar a janela sem clicar em
+  Sair, ou a sessão expirar, **não** gera backup. Use um disco local, pendrive ou HD externo; unidades
+  de rede mapeadas não são alcançadas pelo serviço.
+- Guarde também cópias fora do servidor.
 - O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, equipamentos, bloqueios e histórico.
 - **Não inclui** a configuração do banco, a chave de criptografia nem o certificado.
 - Antes de cada restauração o sistema guarda uma cópia do estado atual em

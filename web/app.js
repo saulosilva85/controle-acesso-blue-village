@@ -211,12 +211,64 @@ async function render() {
     h('nav', null, h('img', { src: 'logo.png', alt: 'Blue Village Residence' }),
       allowed.map(([k, p]) => h('button', { className: k === page ? 'on' : '', onclick: () => { page = k; render(); } }, p[0])),
       h('div', { className: 'who' }, h('div', null, me.name + ' (' + me.role + ')'),
-        btn('Senha', passwordModal, 'alt'), btn('Sair', async () => { await api('POST', 'logout'); me = null; showLogin(); }, 'alt'))),
+        btn('Senha', passwordModal, 'alt'), btn('Sair', logout, 'alt'))),
     main));
   const body = h('div', null);
   main.append(body);
   try { await pages[page][1](body, () => current === seq); } catch (e) { toast(e.message, true); }
 }
+// Ao sair, faz o backup na pasta escolhida pelo administrador (se estiver ativado).
+async function logout() {
+  let progress = null;
+  try {
+    if ((await api('GET', 'backup/exit')).enabled) {
+      progress = h('dialog', { className: 'confirm', oncancel: e => e.preventDefault() },
+        h('h1', null, 'Realizando backup'), h('p', null, 'Aguarde. Não feche o sistema.'), h('div', { className: 'progress' }, h('span')));
+      document.body.append(progress);
+      progress.showModal();
+      // fica visível por um instante mesmo quando o backup é muito rápido
+      await Promise.all([api('POST', 'backup/exit'), new Promise(r => setTimeout(r, 1200))]);
+    }
+  } catch (e) {
+    if (progress) progress.remove();
+    progress = null;
+    if (!me) return; // a sessão expirou e a tela de entrada já está aberta
+    if (!await confirmBox('Backup não realizado', e.message + ' Deseja sair mesmo assim?', 'Sair sem backup')) return;
+  }
+  try { await api('POST', 'logout'); } finally { if (progress) progress.remove(); }
+  me = null; showLogin();
+}
+
+// Escolha de uma pasta do computador servidor.
+function folderDialog(start, chosen) {
+  const d = h('dialog', null);
+  const body = h('div', null);
+  const show = async path => {
+    let list;
+    try { list = await api('GET', 'folders?path=' + encodeURIComponent(path)); } catch (e) {
+      if (path) return show('');
+      throw e;
+    }
+    const sep = list.path.includes('\\') ? '\\' : '/';
+    const join = n => !list.path ? n : list.path.replace(/[\\/]$/, '') + sep + n;
+    const name = h('input', { placeholder: 'Nome da nova pasta' });
+    body.replaceChildren(
+      h('p', null, h('code', null, list.path || 'Discos do servidor')),
+      h('div', { className: 'folders' },
+        list.path ? btn('.. Voltar', () => show(list.parent), 'alt') : null,
+        list.folders.map(n => btn(n, () => show(join(n)), 'alt'))),
+      list.path ? h('div', { className: 'newfolder' }, name, btn('Criar pasta', async () => show((await api('POST', 'folders', { path: list.path, name: name.value })).path), 'alt')) : null,
+      h('p', null,
+        list.path ? btn('Usar esta pasta', async () => { await api('PUT', 'backup/exit', { folder: list.path }); d.close(); await chosen(); }) : null,
+        btn('Cancelar', () => d.close(), 'alt')));
+  };
+  d.append(h('h1', null, 'Escolher pasta do backup'), body);
+  d.addEventListener('close', () => { document.body.append(document.getElementById('toast')); d.remove(); });
+  document.body.append(d);
+  d.showModal();
+  return show(start);
+}
+
 function passwordModal() {
   modal('Alterar minha senha', [secretField('Senha atual', 'current', { required: true }), secretField('Nova senha', 'new', { required: true, minLength: 6 })],
     async f => { await api('POST', 'password', f); me = await api('GET', 'me'); toast('Senha alterada.'); setTimeout(render, 0); });
@@ -492,9 +544,15 @@ async function pageDevices(el) {
 
 // ---------- backup ----------
 async function pageBackup(el) {
+  const { folder } = await api('GET', 'backup/exit');
   el.append(h('div', { className: 'card' }, h('h2', null, 'Fazer backup'),
     h('p', null, 'Gera um arquivo .zip com todos os dados e fotos. Guarde-o em local seguro, fora deste servidor. O backup é manual: faça-o com frequência.'),
     btn('Baixar backup agora', () => saveFile('/api/backup', 'backup-bluevillage-' + stamp() + '.zip'))));
+  el.append(h('div', { className: 'card' }, h('h2', null, 'Backup automático ao sair'),
+    h('p', null, 'Quando qualquer funcionário clicar em "Sair", o servidor grava um backup na pasta escolhida. São mantidos os 30 mais recentes.'),
+    h('p', null, 'Situação: ', folder ? ['ativado, na pasta ', h('code', null, folder), ' do servidor.'] : 'desativado.'),
+    btn('Escolher pasta', () => folderDialog(folder || '', async () => { toast('Backup ao sair ativado.'); render(); }), folder ? 'alt' : ''),
+    folder ? btn('Desativar', async () => { await api('PUT', 'backup/exit', { folder: '' }); toast('Backup ao sair desativado.'); render(); }, 'alt') : null));
   if (me.role !== 'admin') return;
   const file = filePicker('Escolher arquivo', '.zip');
   el.append(h('div', { className: 'card' }, h('h2', null, 'Restaurar backup'),

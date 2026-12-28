@@ -20,6 +20,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -381,6 +382,19 @@ func TestSistema(t *testing.T) {
 		t.Fatal("limite de tentativas não aplicado")
 	}
 	req("POST", "/api/employees", map[string]any{"name": "Z", "username": "z", "password": "blue@blue", "role": "porteiro", "active": true}, 400)
+
+	// backup ao sair
+	folder := t.TempDir()
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	req("POST", "/api/backup/exit", nil, 200) // desativado: nada acontece
+	req("PUT", "/api/backup/exit", map[string]string{"folder": "relativa"}, 400)
+	req("PUT", "/api/backup/exit", map[string]string{"folder": folder}, 200)
+	req("POST", "/api/folders", map[string]string{"path": folder, "name": "../fora"}, 400)
+	req("POST", "/api/backup/exit", nil, 200)
+	if files, _ := filepath.Glob(filepath.Join(folder, "saida-bluevillage-*.zip")); len(files) != 1 {
+		t.Fatal("backup ao sair não gravado", files)
+	}
+	req("PUT", "/api/backup/exit", map[string]string{"folder": ""}, 200)
 
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
