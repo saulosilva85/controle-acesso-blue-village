@@ -115,6 +115,14 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	if err != nil {
 		return err
 	}
+	saved := e.Name + " (" + e.Username + "), perfil " + e.Role
+	if !e.Active {
+		saved += ", INATIVO"
+	}
+	if id != 0 && e.Password != "" {
+		saved += ", senha redefinida"
+	}
+	a.audit(r.Context(), who(u), created(id == 0, "funcionário"), saved)
 	if id != 0 && (e.Password != "" || !e.Active) {
 		a.dropSessions(r, id) // senha trocada ou acesso suspenso encerra as sessões abertas
 	}
@@ -134,9 +142,11 @@ func (a *App) deleteEmployee(w http.ResponseWriter, r *http.Request, u User) err
 	if username == "admin" {
 		return bad("O usuário admin do sistema não pode ser excluído.")
 	}
+	removed := a.label(r.Context(), employeeLabel, id)
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM employees WHERE id=$1", id); err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), "Excluiu funcionário", removed)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -164,6 +174,7 @@ func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	a.dropSessions(r, u.ID)
+	a.audit(r.Context(), who(u), "Alterou a própria senha", "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -210,7 +221,7 @@ func (a *App) residentPhoto(w http.ResponseWriter, r *http.Request, _ User) erro
 	return nil
 }
 
-func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error {
 	var m Resident
 	if err := decode(r, &m); err != nil {
 		return err
@@ -224,6 +235,7 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 		return bad("O CPF deve ter 11 números.")
 	}
 	id := pathID(r)
+	isNew := id == 0
 	keepPhoto := m.Photo == "keep"
 	if keepPhoto {
 		m.Photo = ""
@@ -276,6 +288,7 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 		return err
 	}
 	r = r.WithContext(context.WithoutCancel(r.Context()))
+	a.audit(r.Context(), who(u), created(isNew, "morador"), a.label(r.Context(), residentLabel, id))
 	warnings := a.syncResident(r.Context(), id)
 	// bloquear ou reativar o morador vale também para os veículos nas antenas
 	warnings = append(warnings, a.syncVehicles(r.Context(), false, a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)...)
@@ -283,8 +296,9 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, _ User) error
 	return nil
 }
 
-func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) error {
 	id := pathID(r)
+	removed := a.label(r.Context(), residentLabel, id)
 	// desativa antes: nenhum reenvio em andamento pode gravar a pessoa de novo
 	if _, err := a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id); err != nil {
 		return err
@@ -298,11 +312,13 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, _ User) err
 	// Só apaga depois de remover o acesso em todos os leitores faciais.
 	failed := a.removeVehicles(r.Context(), a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)
 	if failed = append(failed, a.removeFromDevices(r.Context(), id)...); len(failed) > 0 {
+		a.audit(r.Context(), who(u), "Desativou morador (exclusão pendente nos aparelhos)", removed)
 		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível remover os acessos em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM residents WHERE id=$1", id); err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), "Excluiu morador", removed)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -328,7 +344,7 @@ func (a *App) listVehicles(w http.ResponseWriter, r *http.Request, _ User) error
 	  ORDER BY v.plate LIMIT 1000`, q, normPlate(q))
 }
 
-func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error {
 	var v Vehicle
 	if err := decode(r, &v); err != nil {
 		return err
@@ -351,6 +367,7 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error 
 		return bad("Informe o número da tag.")
 	}
 	id := pathID(r)
+	isNew := id == 0
 	tx, err := a.pool().Begin(r.Context())
 	if err != nil {
 		return err
@@ -375,12 +392,14 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, _ User) error 
 		return err
 	}
 	r = r.WithContext(context.WithoutCancel(r.Context()))
+	a.audit(r.Context(), who(u), created(isNew, "veículo"), a.label(r.Context(), vehicleLabel, id))
 	writeJSON(w, 200, map[string]any{"ok": true, "warnings": a.syncVehicles(r.Context(), false, id)})
 	return nil
 }
 
-func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) error {
 	id := pathID(r)
+	removed := a.label(r.Context(), vehicleLabel, id)
 	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id); err != nil {
 		return err
 	}
@@ -388,11 +407,13 @@ func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, _ User) erro
 		return err
 	}
 	if failed := a.removeVehicles(r.Context(), id); len(failed) > 0 {
+		a.audit(r.Context(), who(u), "Bloqueou veículo (exclusão pendente na antena)", removed)
 		return httpError{409, "O veículo foi BLOQUEADO no sistema, mas não excluído, pois não foi possível removê-lo de: " + strings.Join(failed, "; ") + ". Ele ainda pode abrir o portão. Tente novamente quando a antena estiver acessível."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", id); err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), "Excluiu veículo", removed)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -457,6 +478,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/backup/restore", a.auth(a.restoreBackup, adm))
 	mux.HandleFunc("GET /api/backup/schedule", a.auth(a.backupSchedule, adm))
 	mux.HandleFunc("PUT /api/backup/schedule", a.auth(a.setBackupSchedule, adm))
+	mux.HandleFunc("GET /api/logs", a.auth(a.listLogs, adm))
 	mux.HandleFunc("GET /api/folders", a.auth(a.listFolders, adm))
 	mux.HandleFunc("POST /api/folders", a.auth(a.createFolder, adm))
 }

@@ -198,6 +198,7 @@ const pages = {
   portaria: ['Portaria', pagePortaria], moradores: ['Moradores', pageResidents], veiculos: ['Veículos', pageVehicles],
   acessos: ['Histórico de acessos', pageEvents], funcionarios: ['Funcionários', pageEmployees, ['admin', 'supervisor']],
   equipamentos: ['Equipamentos', pageDevices, ['admin']], backup: ['Backup', pageBackup, ['admin']],
+  logs: ['Logs', pageLogs, ['admin']],
 };
 let seq = 0;
 async function render() {
@@ -217,7 +218,14 @@ async function render() {
   main.append(body);
   try { await pages[page][1](body, () => current === seq); } catch (e) { toast(e.message, true); }
 }
-// Escolha de uma pasta do computador servidor.
+// No aplicativo do servidor usa a janela de pastas do Windows.
+function chooseFolder(start, chosen) {
+  if (!window.bvPickFolder) return folderDialog(start, chosen);
+  window.bvFolderChosen = chosen;
+  window.bvPickFolder();
+}
+
+// Escolha de uma pasta do servidor pelo navegador ou por um computador cliente.
 function folderDialog(start, chosen) {
   const d = h('dialog', null);
   const body = h('div', null);
@@ -230,7 +238,7 @@ function folderDialog(start, chosen) {
     const sep = list.path.includes('\\') ? '\\' : '/';
     const join = n => !list.path ? n : list.path.replace(/[\\/]$/, '') + sep + n;
     const name = h('input', { placeholder: 'Nome da nova pasta' });
-    body.replaceChildren(
+    body.replaceChildren(...[
       h('p', null, h('code', null, list.path || 'Discos do servidor')),
       h('div', { className: 'folders' },
         list.path ? btn('.. Voltar', () => show(list.parent), 'alt') : null,
@@ -238,7 +246,7 @@ function folderDialog(start, chosen) {
       list.path ? h('div', { className: 'newfolder' }, name, btn('Criar pasta', async () => show((await api('POST', 'folders', { path: list.path, name: name.value })).path), 'alt')) : null,
       h('p', null,
         list.path ? btn('Usar esta pasta', async () => { d.close(); await chosen(list.path); }) : null,
-        btn('Cancelar', () => d.close(), 'alt')));
+        btn('Cancelar', () => d.close(), 'alt'))].filter(Boolean));
   };
   d.append(h('h1', null, 'Escolher pasta do backup'), body);
   d.addEventListener('close', () => { document.body.append(document.getElementById('toast')); d.remove(); });
@@ -262,8 +270,8 @@ const FIRST_YEAR = 1900, LAST_YEAR = 2100;
 const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 
 // seletor de data próprio; onChange recebe 'aaaa-mm-dd' ou '' (todas as datas). Permite de 1900 a 2100.
-function datePicker(onChange) {
-  let value = '', view = new Date();
+function datePicker(onChange, initial) {
+  let value = initial || '', view = new Date();
   const label = h('span', null), pop = h('div', { className: 'cal hidden', role: 'dialog', 'aria-label': 'Escolher data' });
   const field = h('button', { type: 'button', className: 'date-field', 'aria-expanded': 'false', onclick: () => pop.classList.contains('hidden') ? open() : close() });
   const root = h('div', { className: 'date' }, field, pop);
@@ -331,6 +339,20 @@ async function pageEvents(el) {
   const load = async date => list.replaceChildren(table(eventCols, eventRows(await api('GET', 'events?date=' + date))));
   el.append(h('div', { className: 'bar' }, datePicker(load), h('span', { className: 'muted' }, 'Mostra até 500 registros.')), list);
   await load('');
+}
+
+async function pageLogs(el) {
+  const list = h('div', null);
+  const load = async date => {
+    const rows = await api('GET', 'logs?date=' + date);
+    list.replaceChildren(table(['Data e hora', 'Usuário', 'Ação', 'Detalhes'],
+      rows.map(l => [new Date(l.at).toLocaleString('pt-BR'), l.username, l.action, l.detail])));
+  };
+  const today = iso(new Date());
+  let date = today;
+  el.append(h('div', { className: 'bar' }, datePicker(d => load(date = d), today), btn('Atualizar', () => load(date), 'alt'),
+    h('span', { className: 'muted' }, 'Mostra até 2000 registros.')), list);
+  await load(date);
 }
 
 function searchList(el, placeholder, newLabel, onNew, load) {
@@ -541,7 +563,7 @@ async function pageBackup(el) {
     plan.error ? h('p', { className: 'warn-text' }, 'A última tentativa falhou: ' + plan.error) : null,
     h('label', null, 'Horário (hora e minuto)'), h('div', { className: 'clock' }, hours, ':', minutes),
     h('label', null, 'Pasta no servidor'), h('p', null, where),
-    btn('Escolher pasta', () => folderDialog(folder || '', path => { folder = path; where.textContent = path; }), 'alt'),
+    btn('Escolher pasta', () => chooseFolder(folder || '', path => { folder = path; where.textContent = path; }), 'alt'),
     h('p', null,
       btn('Salvar agendamento', async () => {
         if (!folder) throw new Error('Escolha a pasta do backup.');

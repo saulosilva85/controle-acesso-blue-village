@@ -33,7 +33,7 @@ func (a *App) accessPoints(w http.ResponseWriter, r *http.Request, _ User) error
 	return a.queryJSON(w, r.Context(), "SELECT id,name FROM devices WHERE type NOT IN ('antena','controlid_uhf') ORDER BY name")
 }
 
-func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	var d Device
 	if err := decode(r, &d); err != nil {
 		return err
@@ -71,14 +71,17 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), created(pathID(r) == 0, "equipamento"), d.Name+" ("+d.Host+")")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
 
-func (a *App) deleteDevice(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) deleteDevice(w http.ResponseWriter, r *http.Request, u User) error {
+	removed := a.label(r.Context(), deviceLabel, pathID(r))
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM devices WHERE id=$1", pathID(r)); err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), "Excluiu equipamento", removed)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -118,7 +121,7 @@ func (a *App) testDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	return nil
 }
 
-func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	d, err := a.device(r.Context(), pathID(r))
 	if err != nil {
 		return err
@@ -130,6 +133,7 @@ func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err := drv.Test(r.Context()); err != nil {
 		return bad(err.Error())
 	}
+	a.audit(r.Context(), who(u), "Sincronizou equipamento", d.Name)
 	if d.Type == uhfType {
 		ok, failed := 0, 0
 		for _, id := range a.vehicleIDs(r.Context(), "SELECT id FROM vehicles ORDER BY id") {

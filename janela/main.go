@@ -109,6 +109,23 @@ func main() {
 	w.SetSize(900, 600, webview2.HintMin)
 	showWindow.Call(uintptr(w.Window()), swMaximize)
 
+	if !client {
+		// só no servidor: a janela de pastas do Windows mostra os discos deste computador
+		var picking atomic.Bool
+		_ = w.Bind("bvPickFolder", func() {
+			if !picking.CompareAndSwap(false, true) {
+				return
+			}
+			owner := uintptr(w.Window())
+			go func() {
+				defer picking.Store(false)
+				if path := pickFolder(owner, "Escolha a pasta do backup"); path != "" {
+					w.Dispatch(func() { w.Eval(js("bvFolderChosen", path)) })
+				}
+			}()
+		})
+	}
+
 	switch {
 	case client:
 		runClient(w, configure)

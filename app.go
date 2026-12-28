@@ -203,12 +203,21 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int64
-	var hash string
-	err := db.QueryRow(r.Context(), "SELECT id,password_hash FROM employees WHERE username=lower($1) AND active", strings.TrimSpace(in.Username)).Scan(&id, &hash)
+	var hash, name string
+	err := db.QueryRow(r.Context(), "SELECT id,password_hash,name FROM employees WHERE username=lower($1) AND active", strings.TrimSpace(in.Username)).Scan(&id, &hash, &name)
+	from := "no servidor"
+	if !isLocal(r) {
+		from = "pela rede, computador " + ip
+	}
 	if err != nil {
 		hash = defaultAdminHash // mesmo tempo de resposta para usuário inexistente
 	}
 	if wrong := bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil; wrong || err != nil {
+		typed := []rune(strings.TrimSpace(in.Username))
+		if len(typed) > 40 {
+			typed = typed[:40]
+		}
+		a.audit(r.Context(), string(typed), "Tentativa de entrada sem sucesso", from)
 		writeErr(w, httpError{401, "Usuário ou senha inválidos."})
 		return
 	}
@@ -221,6 +230,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.sessions[token] = session{id, now.Add(12 * time.Hour)}
 	delete(a.fails, ip)
 	a.smu.Unlock()
+	a.audit(r.Context(), who(User{Name: name, Username: strings.ToLower(strings.TrimSpace(in.Username))}), "Entrou no sistema", from)
 	http.SetCookie(w, &http.Cookie{Name: "bv_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -241,6 +251,9 @@ func (a *App) dropSessions(r *http.Request, userID int64) {
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
+	if u, err := a.currentUser(r); err == nil {
+		a.audit(r.Context(), who(u), "Saiu do sistema", "")
+	}
 	if c, err := r.Cookie("bv_session"); err == nil {
 		a.smu.Lock()
 		delete(a.sessions, c.Value)
@@ -292,6 +305,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	a.audit(r.Context(), systemUser, "Configurou o banco de dados", "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

@@ -59,6 +59,11 @@ func (a *App) backupTick(ctx context.Context, now time.Time) {
 		log.Println("backup agendado:", err)
 		message = "Não foi possível gravar o backup. Verifique o espaço em disco e o arquivo de log."
 	}
+	if message == "" {
+		a.audit(ctx, systemUser, "Backup agendado realizado", cfg.BackupDir)
+	} else if message != cfg.BackupError { // não repete a cada nova tentativa
+		a.audit(ctx, systemUser, "Backup agendado falhou", message)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cfg.BackupError = message
@@ -94,7 +99,7 @@ func (a *App) backupSchedule(w http.ResponseWriter, _ *http.Request, _ User) err
 	return nil
 }
 
-func (a *App) setBackupSchedule(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) setBackupSchedule(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct{ Folder, Time string }
 	if err := decode(r, &in); err != nil {
 		return err
@@ -114,15 +119,23 @@ func (a *App) setBackupSchedule(w http.ResponseWriter, r *http.Request, _ User) 
 		f.Close()
 		_ = os.Remove(f.Name())
 	}
+	action, detail := "Agendou o backup", "todos os dias às "+in.Time+" em "+in.Folder
+	if in.Folder == "" {
+		action, detail = "Desativou o backup agendado", ""
+	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	cfg := a.cfg
 	cfg.BackupDir, cfg.BackupTime, cfg.BackupError = in.Folder, in.Time, ""
 	cfg.BackupSince = time.Now() // vale a partir do próximo horário
-	if err := saveConfig(cfg); err != nil {
+	err := saveConfig(cfg)
+	if err == nil {
+		a.cfg = cfg
+	}
+	a.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	a.cfg = cfg
+	a.audit(r.Context(), who(u), action, detail)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil
 }

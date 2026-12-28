@@ -38,7 +38,7 @@ func (a *App) writeBackup(ctx context.Context, w io.Writer) error {
 	if err := json.NewEncoder(f).Encode(manifest{"bluevillage", backupFormat, time.Now()}); err != nil {
 		return err
 	}
-	for _, t := range tables {
+	for _, t := range append([]string{"audit_log"}, tables...) {
 		var data []byte
 		if err := tx.QueryRow(ctx, "SELECT coalesce(json_agg(t),'[]') FROM "+t+" t").Scan(&data); err != nil {
 			return err
@@ -100,7 +100,8 @@ func writeFileAtomic(name string, data []byte) error {
 	return os.Rename(name+".tmp", name)
 }
 
-func (a *App) downloadBackup(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) downloadBackup(w http.ResponseWriter, r *http.Request, u User) error {
+	a.audit(r.Context(), who(u), "Baixou um backup", "")
 	var buf bytes.Buffer
 	if err := a.writeBackup(r.Context(), &buf); err != nil {
 		return err
@@ -161,10 +162,23 @@ func (a *App) restoreData(ctx context.Context, data []byte) error {
 			}
 		}
 	}
+	// restaurar não apaga os registros de atividades: os do backup são somados aos atuais
+	if f, err := z.Open("audit_log.json"); err == nil {
+		f.Close()
+		rows, err := read("audit_log.json")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_log(at,username,action,detail)
+		  SELECT b.at,b.username,b.action,b.detail FROM json_populate_recordset(NULL::audit_log, $1::json) b
+		  WHERE NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.at=b.at AND a.username=b.username AND a.action=b.action AND a.detail=b.detail)`, string(rows)); err != nil {
+			return bad("Falha ao restaurar os registros: " + err.Error())
+		}
+	}
 	return tx.Commit(ctx)
 }
 
-func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, u User) error {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<20))
 	if err != nil {
 		return bad("Arquivo muito grande ou envio interrompido.")
@@ -189,6 +203,7 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err := encryptDevicePasswords(r.Context(), a.pool()); err != nil {
 		return err
 	}
+	a.audit(r.Context(), who(u), "Restaurou um backup", "")
 	warnings, err := a.reconcile(r.Context(), before)
 	if err != nil {
 		return err

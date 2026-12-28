@@ -462,7 +462,8 @@ func (a *App) runRetries(ctx context.Context) {
 }
 
 // exportFaces gera fotos + planilha para importar em leitores sem integração direta.
-func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, u User) error {
+	a.audit(r.Context(), who(u), "Exportou fotos e planilha", "")
 	rows, err := a.pool().Query(r.Context(), "SELECT id,name,cpf,block,apartment,photo FROM residents WHERE active AND photo<>'' ORDER BY id")
 	if err != nil {
 		return err

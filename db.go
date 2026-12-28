@@ -94,6 +94,14 @@ CREATE TABLE IF NOT EXISTS events (
   description TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_at ON events (at DESC);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at DESC);
 `
 
 // Ordem respeita as chaves estrangeiras (usada no backup/restauração).

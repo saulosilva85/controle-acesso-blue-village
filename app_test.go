@@ -405,16 +405,28 @@ func TestSistema(t *testing.T) {
 	}
 	req("PUT", "/api/backup/schedule", map[string]string{"folder": "", "time": ""}, 200)
 
+	// registro de atividades
+	req("GET", "/api/logs?date=", nil, 200)
+	req("GET", "/api/logs?date="+time.Now().Format("2006-01-02"), nil, 200)
+	req("GET", "/api/logs?date=ontem", nil, 400)
+	logs := string(req("GET", "/api/logs", nil, 200))
+	for _, want := range []string{"Entrou no sistema", "Cadastrou morador", "Excluiu morador", "Cadastrou veículo", "Restaurou um backup", "Agendou o backup", "Backup agendado realizado", "Desativou o backup agendado"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("registro ausente: %s", want)
+		}
+	}
+
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
 	req("POST", "/api/login", map[string]string{"username": "porteiro", "password": "segredo1"}, 200)
 	req("GET", "/api/employees", nil, 403)
+	req("GET", "/api/logs", nil, 403)
 	req("DELETE", "/api/employees/1", nil, 403) // porteiro não exclui
 	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
 	req("POST", "/api/employees", map[string]any{"name": "Super", "username": "super", "password": "segredo1", "role": "supervisor", "active": true}, 200)
 	req("POST", "/api/login", map[string]string{"username": "super", "password": "segredo1"}, 200)
 	req("DELETE", "/api/employees/2", nil, 403) // supervisor não exclui
-	for _, path := range []string{"/api/devices", "/api/backup", "/api/export/faces", "/api/integration"} {
+	for _, path := range []string{"/api/devices", "/api/backup", "/api/export/faces", "/api/integration", "/api/logs"} {
 		req("GET", path, nil, 403) // somente administrador
 	}
 	req("GET", "/api/employees", nil, 200)
