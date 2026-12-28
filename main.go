@@ -63,6 +63,7 @@ func run(ctx context.Context) error {
 			}()
 		}
 	}
+	go app.scheduledBackups(ctx)
 	go app.runAntennas(ctx)
 	go app.runRetries(ctx)
 	go app.runAntennaLogs(ctx)

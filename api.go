@@ -455,9 +455,8 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/export/faces", a.auth(a.exportFaces, adm))
 	mux.HandleFunc("GET /api/backup", a.auth(a.downloadBackup, adm))
 	mux.HandleFunc("POST /api/backup/restore", a.auth(a.restoreBackup, adm))
-	mux.HandleFunc("GET /api/backup/exit", a.auth(a.exitBackupStatus))
-	mux.HandleFunc("POST /api/backup/exit", a.auth(a.runExitBackup))
-	mux.HandleFunc("PUT /api/backup/exit", a.auth(a.setExitBackup, adm))
+	mux.HandleFunc("GET /api/backup/schedule", a.auth(a.backupSchedule, adm))
+	mux.HandleFunc("PUT /api/backup/schedule", a.auth(a.setBackupSchedule, adm))
 	mux.HandleFunc("GET /api/folders", a.auth(a.listFolders, adm))
 	mux.HandleFunc("POST /api/folders", a.auth(a.createFolder, adm))
 }

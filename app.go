@@ -39,19 +39,20 @@ type session struct {
 }
 
 type App struct {
-	mu       sync.RWMutex // protege cfg e db
-	restore  sync.RWMutex // bloqueia requisições durante a restauração
-	cfg      Config
-	db       *pgxpool.Pool
-	ctx      context.Context
-	smu      sync.Mutex
-	sessions map[string]session
-	fails    map[string][]time.Time
-	unknown  []UnknownRead
-	lastRead map[string]time.Time
-	tlsPort  string   // preenchido quando o HTTPS está no ar
-	locks    sync.Map // um envio por vez em cada aparelho
-	exitMu   sync.Mutex
+	mu          sync.RWMutex // protege cfg e db
+	restore     sync.RWMutex // bloqueia requisições durante a restauração
+	cfg         Config
+	db          *pgxpool.Pool
+	ctx         context.Context
+	smu         sync.Mutex
+	sessions    map[string]session
+	fails       map[string][]time.Time
+	unknown     []UnknownRead
+	lastRead    map[string]time.Time
+	tlsPort     string   // preenchido quando o HTTPS está no ar
+	locks       sync.Map // um envio por vez em cada aparelho
+	exitMu      sync.Mutex
+	backupTried time.Time
 }
 
 func newApp(ctx context.Context, cfg Config) *App {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // Config fica em %ProgramData%\BlueVillage\config.json no Windows.
@@ -18,7 +19,12 @@ type Config struct {
 	ListenTLS        string `json:"listen_tls"` // HTTPS para os computadores da rede
 	DatabaseURL      string `json:"database_url"`
 	IntegrationToken string `json:"integration_token"`
-	ExitBackupDir    string `json:"exit_backup_dir,omitempty"` // backup ao sair; vazio = desativado
+	// backup agendado; pasta vazia = desativado
+	BackupDir   string    `json:"backup_dir,omitempty"`
+	BackupTime  string    `json:"backup_time,omitempty"` // HH:MM, horário do servidor
+	BackupSince time.Time `json:"backup_since"`
+	BackupLast  time.Time `json:"backup_last"`
+	BackupError string    `json:"backup_error,omitempty"`
 }
 
 func dataDir() string {

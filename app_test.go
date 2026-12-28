@@ -383,18 +383,27 @@ func TestSistema(t *testing.T) {
 	}
 	req("POST", "/api/employees", map[string]any{"name": "Z", "username": "z", "password": "blue@blue", "role": "porteiro", "active": true}, 400)
 
-	// backup ao sair
+	// backup agendado
 	folder := t.TempDir()
 	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
-	req("POST", "/api/backup/exit", nil, 200) // desativado: nada acontece
-	req("PUT", "/api/backup/exit", map[string]string{"folder": "relativa"}, 400)
-	req("PUT", "/api/backup/exit", map[string]string{"folder": folder}, 200)
+	req("PUT", "/api/backup/schedule", map[string]string{"folder": folder, "time": "99:00"}, 400)
 	req("POST", "/api/folders", map[string]string{"path": folder, "name": "../fora"}, 400)
-	req("POST", "/api/backup/exit", nil, 200)
-	if files, _ := filepath.Glob(filepath.Join(folder, "saida-bluevillage-*.zip")); len(files) != 1 {
-		t.Fatal("backup ao sair não gravado", files)
+	at := time.Now().Add(time.Hour)
+	req("PUT", "/api/backup/schedule", map[string]string{"folder": folder, "time": at.Format("15:04")}, 200)
+	count := func() int {
+		files, _ := filepath.Glob(filepath.Join(folder, "auto-bluevillage-*.zip"))
+		return len(files)
 	}
-	req("PUT", "/api/backup/exit", map[string]string{"folder": ""}, 200)
+	app.backupTick(ctx, time.Now())
+	if count() != 0 {
+		t.Fatal("não deveria gravar antes do horário")
+	}
+	app.backupTick(ctx, at)
+	app.backupTick(ctx, at.Add(time.Hour))
+	if count() != 1 {
+		t.Fatal("deveria gravar uma única vez no dia", count())
+	}
+	req("PUT", "/api/backup/schedule", map[string]string{"folder": "", "time": ""}, 200)
 
 	// perfis
 	req("POST", "/api/employees", map[string]any{"name": "Porteiro", "username": "porteiro", "password": "segredo1", "role": "porteiro", "active": true}, 200)
