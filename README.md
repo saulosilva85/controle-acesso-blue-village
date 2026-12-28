@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.20.0**
+Versão atual: **1.20.1**
 
 > **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
 > eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do
@@ -193,7 +193,7 @@ Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são r
 - Senhas do PostgreSQL e dos equipamentos criptografadas com AES-256-GCM. A chave (`secret.key`) é
   protegida pela DPAPI do Windows e vale só naquele computador.
 - Na rede, a interface usa HTTPS (porta 8443).
-- Bloqueio de 5 minutos após 10 tentativas de login sem sucesso.
+- Bloqueio de 5 minutos após 10 tentativas de entrada sem sucesso no mesmo usuário, ou 30 no mesmo computador.
 - A integração de equipamentos (`/api/integracao/`) também aceita HTTP.
 - Use somente na rede interna. **Nunca exponha o sistema à internet.**
 - Fotos faciais são dados sensíveis (LGPD): colete o consentimento e restrinja o acesso.

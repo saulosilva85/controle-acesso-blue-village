@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -95,6 +97,17 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	}
 	if id == u.ID && (!e.Active || e.Role != u.Role) {
 		return bad("Você não pode desativar ou mudar o perfil do próprio usuário.")
+	}
+	if id != 0 {
+		var current string
+		if err := a.pool().QueryRow(r.Context(), "SELECT username FROM employees WHERE id=$1", id).Scan(&current); errors.Is(err, pgx.ErrNoRows) {
+			return httpError{404, "Funcionário não encontrado."}
+		} else if err != nil {
+			return err
+		}
+		if current == "admin" && e.Username != "admin" {
+			return bad("O nome de usuário do admin do sistema não pode ser alterado.")
+		}
 	}
 	hash := ""
 	if e.Password != "" {
@@ -300,8 +313,10 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) err
 	id := pathID(r)
 	removed := a.label(r.Context(), residentLabel, id)
 	// desativa antes: nenhum reenvio em andamento pode gravar a pessoa de novo
-	if _, err := a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id); err != nil {
+	if tag, err := a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE WHERE id=$1", id); err != nil {
 		return err
+	} else if tag.RowsAffected() == 0 {
+		return httpError{404, "Morador não encontrado."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "UPDATE sync_status SET ok=FALSE,message='pendente' WHERE resident_id=$1", id); err != nil {
 		return err
@@ -378,9 +393,13 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna).Scan(&id)
 	} else {
 		// ao trocar a tag, o código lido da tag antiga não pode continuar liberando o portão
-		_, err = tx.Exec(r.Context(), `UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,
+		var tag pgconn.CommandTag
+		tag, err = tx.Exec(r.Context(), `UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,
 		  antenna_code=CASE WHEN tag<>$6 AND coalesce(antenna_code,'')=$8 THEN '' ELSE $8 END WHERE id=$1`,
 			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna)
+		if err == nil && tag.RowsAffected() == 0 {
+			return httpError{404, "Veículo não encontrado."}
+		}
 	}
 	if err != nil {
 		return err
@@ -400,8 +419,10 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) error {
 	id := pathID(r)
 	removed := a.label(r.Context(), vehicleLabel, id)
-	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id); err != nil {
+	if tag, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE WHERE id=$1", id); err != nil {
 		return err
+	} else if tag.RowsAffected() == 0 {
+		return httpError{404, "Veículo não encontrado."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "UPDATE vehicle_sync SET ok=FALSE,message='pendente' WHERE vehicle_id=$1", id); err != nil {
 		return err

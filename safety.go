@@ -86,7 +86,15 @@ func allowedHost(hostport string) bool {
 	}
 	name, err := os.Hostname()
 	name = strings.ToLower(name)
-	return err == nil && (host == name || strings.HasPrefix(host, name+"."))
+	if err != nil {
+		return false
+	}
+	if host == name {
+		return true
+	}
+	// sufixos de rede interna: um nome como "servidor.site-qualquer.com" é recusado
+	suffix, ok := strings.CutPrefix(host, name+".")
+	return ok && (suffix == "local" || suffix == "lan" || suffix == "home" || suffix == "home.arpa" || suffix == "internal")
 }
 
 // openLog guarda o log em arquivo, mantendo apenas uma cópia anterior (até 10 MB cada).

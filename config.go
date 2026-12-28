@@ -83,5 +83,5 @@ func saveConfig(c Config) error {
 		return err
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(configPath(), b, 0o600)
+	return writeFileAtomic(configPath(), b)
 }

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/subtle"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -59,7 +60,11 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 			d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
 	} else {
 		var wasActive bool
-		_ = a.pool().QueryRow(r.Context(), "SELECT active FROM devices WHERE id=$1", id).Scan(&wasActive)
+		if err := a.pool().QueryRow(r.Context(), "SELECT active FROM devices WHERE id=$1", id).Scan(&wasActive); errors.Is(err, pgx.ErrNoRows) {
+			return httpError{404, "Equipamento não encontrado."}
+		} else if err != nil {
+			return err
+		}
 		// se o endereço mudar, a senha precisa ser digitada novamente
 		_, err = a.pool().Exec(r.Context(), `UPDATE devices SET name=$2,type=$3,username=$5,active=$7,
 		  password=CASE WHEN $6<>'' THEN $6 WHEN host=$4 THEN password ELSE '' END, host=$4 WHERE id=$1`,
@@ -78,8 +83,10 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 
 func (a *App) deleteDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	removed := a.label(r.Context(), deviceLabel, pathID(r))
-	if _, err := a.pool().Exec(r.Context(), "DELETE FROM devices WHERE id=$1", pathID(r)); err != nil {
+	if tag, err := a.pool().Exec(r.Context(), "DELETE FROM devices WHERE id=$1", pathID(r)); err != nil {
 		return err
+	} else if tag.RowsAffected() == 0 {
+		return httpError{404, "Equipamento não encontrado."}
 	}
 	a.audit(r.Context(), who(u), "Excluiu equipamento", removed)
 	writeJSON(w, 200, map[string]bool{"ok": true})

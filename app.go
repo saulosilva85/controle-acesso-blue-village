@@ -95,6 +95,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &he):
 		writeJSON(w, he.code, map[string]string{"error": he.msg})
+	case errors.As(err, &pg) && pg.Code == "23503":
+		writeJSON(w, 409, map[string]string{"error": "O cadastro vinculado não existe mais. Atualize a tela e tente novamente."})
 	case errors.As(err, &pg) && pg.Code == "23505":
 		writeJSON(w, 409, map[string]string{"error": "Já existe um cadastro com este valor (usuário, CPF, placa ou tag)."})
 	default:
@@ -185,20 +187,12 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, now := clientIP(r), time.Now()
-	a.smu.Lock()
-	recent := a.fails[ip][:0]
-	for _, t := range a.fails[ip] {
-		if now.Sub(t) < 5*time.Minute {
-			recent = append(recent, t)
-		}
+	typed := []rune(strings.ToLower(strings.TrimSpace(in.Username)))
+	if len(typed) > 40 {
+		typed = typed[:40]
 	}
-	a.fails[ip] = recent
-	blocked := len(recent) >= 10
-	if !blocked { // conta antes de conferir, para tentativas simultâneas não passarem do limite
-		a.fails[ip] = append(recent, now)
-	}
-	a.smu.Unlock()
-	if blocked {
+	account := ip + "|" + string(typed)
+	if !a.countAttempt(ip, account, now) {
 		writeErr(w, httpError{429, "Muitas tentativas. Aguarde 5 minutos."})
 		return
 	}
@@ -213,11 +207,11 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		hash = defaultAdminHash // mesmo tempo de resposta para usuário inexistente
 	}
 	if wrong := bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil; wrong || err != nil {
-		typed := []rune(strings.TrimSpace(in.Username))
-		if len(typed) > 40 {
-			typed = typed[:40]
+		account := string(typed)
+		if err != nil {
+			account = "(usuário não cadastrado)"
 		}
-		a.audit(r.Context(), string(typed), "Tentativa de entrada sem sucesso", from)
+		a.audit(r.Context(), account, "Tentativa de entrada sem sucesso", from)
 		writeErr(w, httpError{401, "Usuário ou senha inválidos."})
 		return
 	}
@@ -228,11 +222,46 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	token := randomHex(32)
 	a.smu.Lock()
 	a.sessions[token] = session{id, now.Add(12 * time.Hour)}
-	delete(a.fails, ip)
+	delete(a.fails, account)
+	if n := len(a.fails[ip]); n > 0 {
+		a.fails[ip] = a.fails[ip][:n-1] // entrada correta não conta como erro
+	}
+	for t, old := range a.sessions { // descarta sessões vencidas
+		if now.After(old.expires) {
+			delete(a.sessions, t)
+		}
+	}
 	a.smu.Unlock()
 	a.audit(r.Context(), who(User{Name: name, Username: strings.ToLower(strings.TrimSpace(in.Username))}), "Entrou no sistema", from)
 	http.SetCookie(w, &http.Cookie{Name: "bv_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// countAttempt limita as tentativas de senha: 10 por usuário e 30 no total por computador,
+// a cada 5 minutos. A tentativa é contada antes da conferência, para pedidos simultâneos
+// não passarem do limite.
+func (a *App) countAttempt(ip, account string, now time.Time) bool {
+	a.smu.Lock()
+	defer a.smu.Unlock()
+	for key, times := range a.fails {
+		recent := times[:0]
+		for _, t := range times {
+			if now.Sub(t) < 5*time.Minute {
+				recent = append(recent, t)
+			}
+		}
+		if len(recent) == 0 {
+			delete(a.fails, key)
+		} else {
+			a.fails[key] = recent
+		}
+	}
+	if len(a.fails[account]) >= 10 || len(a.fails[ip]) >= 30 {
+		return false
+	}
+	a.fails[account] = append(a.fails[account], now)
+	a.fails[ip] = append(a.fails[ip], now)
+	return true
 }
 
 // dropSessions encerra as sessões de um funcionário, exceto a de quem fez a alteração.

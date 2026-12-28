@@ -42,7 +42,7 @@ func secretKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return key, os.WriteFile(path, protected, 0o600)
+	return key, writeFileAtomic(path, protected)
 }
 
 func newGCM() (cipher.AEAD, error) {

@@ -405,6 +405,13 @@ func TestSistema(t *testing.T) {
 	}
 	req("PUT", "/api/backup/schedule", map[string]string{"folder": "", "time": ""}, 200)
 
+	// itens que não existem (ex.: excluídos por outra pessoa)
+	for _, path := range []string{"/api/residents/9999", "/api/vehicles/9999", "/api/devices/9999", "/api/employees/9999"} {
+		req("DELETE", path, nil, 404)
+	}
+	req("PUT", "/api/employees/9999", map[string]any{"name": "Z", "username": "z", "password": "segredo1", "role": "porteiro", "active": true}, 404)
+	req("PUT", "/api/employees/1", map[string]any{"name": "Administrador", "username": "outro", "role": "admin", "active": true}, 400)
+
 	// registro de atividades
 	req("GET", "/api/logs?date=", nil, 200)
 	req("GET", "/api/logs?date="+time.Now().Format("2006-01-02"), nil, 200)

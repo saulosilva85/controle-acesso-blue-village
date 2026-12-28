@@ -197,6 +197,10 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, u User) erro
 	if err := a.restoreData(r.Context(), data); err != nil {
 		return err
 	}
+	// os números dos cadastros mudaram: nenhuma sessão antiga pode continuar valendo
+	a.smu.Lock()
+	a.sessions = map[string]session{}
+	a.smu.Unlock()
 	if err := ensureAdmin(r.Context(), a.pool()); err != nil {
 		return err
 	}
@@ -208,9 +212,6 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, u User) erro
 	if err != nil {
 		return err
 	}
-	a.smu.Lock()
-	a.sessions = map[string]session{}
-	a.smu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "warnings": warnings})
 	return nil
 }

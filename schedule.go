@@ -66,6 +66,9 @@ func (a *App) backupTick(ctx context.Context, now time.Time) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.cfg.BackupDir != cfg.BackupDir || a.cfg.BackupTime != cfg.BackupTime {
+		return // o agendamento mudou enquanto o backup era gravado
+	}
 	a.cfg.BackupError = message
 	if message == "" {
 		a.cfg.BackupLast = now
