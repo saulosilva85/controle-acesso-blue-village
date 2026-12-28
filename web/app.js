@@ -504,7 +504,7 @@ async function pageEmployees(el) {
       select('Perfil', 'role', e.role || 'porteiro', roles)),
     check('Ativo', 'active', e.id ? e.active : true),
   ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); toast('Funcionário salvo.'); setTimeout(render, 0); });
-  el.append(h('div', { className: 'bar' }, roles.length && btn('Novo funcionário', () => edit({}))),
+  el.append(h('div', { className: 'bar' }, roles.length > 0 && btn('Novo funcionário', () => edit({}))),
     table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, e.active ? 'Ativo' : 'Inativo',
       h('div', null, roles.some(r => r[0] === e.role) && btn('Editar', () => edit(e), 'alt'),
         admin && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
@@ -515,7 +515,7 @@ async function pageEmployees(el) {
 
   const editProfile = p => modal(p.key ? 'Editar perfil' : 'Novo perfil', [
     field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40 }),
-    h('p', { className: 'muted' }, 'Marque o que este perfil pode fazer. A tela da Portaria é liberada para todos. Excluir, Equipamentos, Backup e Logs são exclusivos do Administrador.'),
+    h('p', { className: 'muted' }, 'Marque o que este perfil pode fazer. A tela da Portaria é liberada para todos. Excluir, Equipamentos, Backup e Logs são exclusivos do Administrador. Quem cadastra funcionários só alcança os perfis com menos permissões que o seu: se marcar aqui algo que o Supervisor não tem, ele deixa de cadastrar este perfil.'),
     permissions.map(x => check(x.label, 'perm_' + x.key, (p.permissions || []).includes(x.key))),
   ], async f => {
     await api(p.key ? 'PUT' : 'POST', 'profiles' + (p.key ? '/' + p.key : ''), { name: f.name, permissions: permissions.filter(x => f['perm_' + x.key]).map(x => x.key) });

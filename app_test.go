@@ -457,9 +457,38 @@ func TestSistema(t *testing.T) {
 
 	req("POST", "/api/login", map[string]string{"username": "ze", "password": "segredo1"}, 200)
 	req("GET", "/api/vehicles", nil, 200)
-	req("GET", "/api/residents", nil, 200) // precisa escolher o morador do veículo
+	// precisa escolher o morador do veículo, mas não vê os dados pessoais
+	if s := string(req("GET", "/api/residents", nil, 200)); !strings.Contains(s, "Perfil Teste") || strings.Contains(s, `"cpf"`) {
+		t.Fatalf("moradores para perfil só de veículos: %s", s)
+	}
 	req("POST", "/api/residents", morador, 403)
 	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+
+	if !strings.Contains(string(req("GET", "/api/logs", nil, 200)), "perfil Zelador") {
+		t.Fatal("o registro deveria mostrar o nome do perfil")
+	}
+
+	// backup de versão anterior, sem perfis: os perfis atuais são mantidos
+	full := req("GET", "/api/backup", nil, 200)
+	zr, err := zip.NewReader(bytes.NewReader(full), int64(len(full)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previous bytes.Buffer
+	zw := zip.NewWriter(&previous)
+	for _, f := range zr.File {
+		if f.Name != "profiles.json" {
+			if err := zw.Copy(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	zw.Close()
+	req("POST", "/api/backup/restore", previous.Bytes(), 200)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	if !strings.Contains(string(req("GET", "/api/profiles", nil, 200)), "Zelador") {
+		t.Fatal("os perfis atuais deveriam ser mantidos")
+	}
 
 	// registro de atividades
 	req("GET", "/api/logs?date=", nil, 200)

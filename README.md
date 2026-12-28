@@ -3,24 +3,27 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.21.0**
+Versão atual: **1.21.1**
 
-> **Situação (27/12/2026):** a instalação como Servidor e como Computador Cliente e a comunicação entre
-> eles pela rede local foram testadas e funcionaram. Ainda falta validar as faciais e antenas do
+> **Situação (28/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
+> Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
 > condomínio (os testes automáticos usam aparelhos simulados). Siga o [roteiro de testes](#roteiro-de-testes)
 > e use em paralelo com o controle atual antes de depender dele.
 
 ## Funcionalidades
 
+- **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão expira
+  após 12 horas sem uso.
 - **Portaria:** totais do dia, últimas leituras das antenas e tags lidas sem cadastro.
 - **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
 - **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
-- **Funcionários:** usuários do sistema e seus perfis.
-- **Equipamentos:** leitores faciais, antenas, endereços de rede e integração.
-- **Backup:** baixar, restaurar e agendar um backup diário.
-- **Logs** (só administrador): quem entrou e saiu, o que foi cadastrado, alterado ou excluído, e os backups.
-  Restaurar um backup não apaga os registros.
+- **Funcionários:** usuários do sistema e [perfis de acesso](#perfis).
+- **Equipamentos** (só administrador): leitores faciais, antenas, endereços de rede e integração.
+- **Backup** (só administrador): baixar, restaurar e agendar um backup diário.
+- **Logs** (só administrador): entradas, saídas e tentativas sem sucesso, cadastros, alterações, exclusões,
+  senhas, equipamentos e backups, com consulta por dia. Fechar a janela sem clicar em **Sair** não registra
+  saída. Restaurar um backup não apaga os registros.
 
 ## Funciona sem internet
 
@@ -75,7 +78,8 @@ Não é preciso baixar o certificado manualmente. Para mudar o IP depois: menu I
 2. Execute o instalador novo por cima da versão atual, no servidor e depois nos clientes. O tipo de
    computador já vem marcado.
 
-O banco de dados, a configuração e o certificado são mantidos.
+O banco de dados, a configuração e o certificado são mantidos. Ao atualizar de uma versão anterior à 1.21.0,
+porteiro e supervisor passam a ter as permissões iniciais da tabela em [Perfis](#perfis).
 
 ### Desinstalação
 
@@ -128,7 +132,12 @@ perfis novos. A instalação começa assim:
 
 Sempre exclusivos do Administrador: **excluir** qualquer cadastro, gerenciar perfis, equipamentos, backup
 e logs. Quem não é administrador só cadastra funcionários em um perfil com menos permissões que o seu.
-O usuário `admin` não pode ser excluído, e ninguém exclui o próprio usuário.
+Por isso, se o Porteiro receber uma permissão que o Supervisor não tem, o Supervisor deixa de cadastrar
+porteiros.
+
+- Excluir um perfil só é possível se nenhum funcionário o usar. Os três perfis padrão não são excluídos.
+- Um perfil que cadastra veículos, mas não consulta moradores, vê apenas nome, bloco e apartamento deles.
+- O usuário `admin` não pode ser excluído nem renomeado, e ninguém exclui o próprio usuário.
 
 ## Equipamentos
 
@@ -181,11 +190,12 @@ Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são r
   quando ele voltar; se falhar, há nova tentativa a cada 10 minutos, e o erro aparece na mesma tela.
   Use um disco local, pendrive ou HD externo; unidades de rede mapeadas não são alcançadas pelo serviço.
 - Guarde também cópias fora do servidor.
-- O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, equipamentos, bloqueios e histórico.
+- O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, perfis, equipamentos, bloqueios,
+  histórico de acessos e logs.
 - **Não inclui** a configuração do banco, a chave de criptografia nem o certificado.
 - Antes de cada restauração o sistema guarda uma cópia do estado atual em
   `C:\ProgramData\BlueVillage\backups`.
-- A restauração substitui todos os dados. Se aparecer um aviso sobre algum aparelho, apague nele o
+- A restauração substitui os dados (os logs são somados) e pede que todos entrem novamente. Se aparecer um aviso sobre algum aparelho, apague nele o
   cadastro indicado.
 - O arquivo contém dados pessoais e biométricos: guarde em local de acesso restrito.
 
@@ -225,7 +235,8 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 7. Bloqueie alguém com a facial desligada, religue e confirme que o bloqueio chegou.
 8. No cliente: conexão, login, webcam e "Salvar como" funcionam.
 9. Um backup é baixado e restaurado com os dados corretos.
-10. Com a internet desligada, mas a rede local ligada, tudo continua funcionando.
+10. Porteiro e supervisor veem somente o que o perfil permite, e nenhum dos dois exclui.
+11. Com a internet desligada, mas a rede local ligada, tudo continua funcionando.
 
 ## Desenvolvimento
 

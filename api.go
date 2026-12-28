@@ -132,7 +132,7 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	if err != nil {
 		return err
 	}
-	saved := e.Name + " (" + e.Username + "), perfil " + e.Role
+	saved := e.Name + " (" + e.Username + "), perfil " + roleName
 	if !e.Active {
 		saved += ", INATIVO"
 	}
@@ -216,7 +216,11 @@ type Resident struct {
 	Blocked *[]int64 `json:"blocked"`
 }
 
-func (a *App) listResidents(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) listResidents(w http.ResponseWriter, r *http.Request, u User) error {
+	// quem só cadastra veículos recebe apenas o necessário para escolher o morador
+	if !u.can(permResidents) {
+		return a.queryJSON(w, r.Context(), "SELECT id,name,block,apartment FROM residents ORDER BY name LIMIT 1000")
+	}
 	return a.queryJSON(w, r.Context(), `SELECT r.id,r.name,r.cpf,r.rg,r.phone,r.email,r.block,r.apartment,r.kind,r.notes,r.consent,r.active,
 	  r.photo<>'' AS has_photo,
 	  (SELECT coalesce(json_agg(b.device_id),'[]') FROM access_blocks b WHERE b.resident_id=r.id) AS blocked,
