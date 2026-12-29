@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.25.0**
+Versão atual: **1.26.0**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -15,7 +15,7 @@ Versão atual: **1.25.0**
 - **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão expira
   após 12 horas sem uso. Com a tela da Portaria aberta ela conta como em uso: clique em **Sair**
   ao deixar o computador.
-- **Portaria:** totais do dia, tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
+- **Portaria:** totais do dia, [vagas de garagem](#portaria), tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
   [foto do morador](#portaria) e rolagem automática.
 - **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
 - **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
@@ -121,6 +121,12 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
 
 ## Portaria
 
+- **Vagas:** o condomínio tem **192 vagas**, uma por unidade. A vaga fica ocupada enquanto algum veículo da
+  unidade está dentro. A leitura liberada na antena de **saída** libera a vaga e, na de **entrada**, ocupa.
+  - Em **Equipamentos**, informe em cada antena se ela é de entrada ou de saída.
+  - Veículo cadastrado e ainda não lido conta como dentro. Unidade sem veículo conta como vaga disponível.
+  - Veículo ou morador desativado não conta. Se a antena deixar de ler um carro, a contagem se corrige na
+    passagem seguinte.
 - A lista **Últimas leituras das antenas** rola sozinha: desce devagar, volta ao topo e pula para o topo
   quando chega uma leitura nova. Pare o mouse sobre ela para a rolagem parar.
 - A foto é a do cadastro do **morador dono do veículo**, mesmo que outra pessoa esteja dirigindo.

@@ -384,8 +384,10 @@ async function pagePortaria(el, alive) {
     const [s, ev] = await Promise.all([api('GET', 'summary'), api('GET', 'events')]);
     if (!alive()) return;
     top.replaceChildren(
-      h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied]]
+      h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied],
+        ['Total de vagas', s.spots], ['Vagas disponíveis', s.free], ['Vagas ocupadas', s.occupied]]
         .map(([t, v]) => h('div', { className: 'card' }, t, h('b', null, String(v))))),
+      !s.parking_ready && me.role === 'admin' ? h('div', { className: 'warn' }, 'Para contar as vagas, cadastre em Equipamentos uma antena de entrada e uma de saída e informe o sentido de cada uma.') : '',
       s.unknown.length ? h('div', { className: 'warn' }, h('b', null, 'Tags lidas sem cadastro: '),
         s.unknown.map(u => {
           const text = u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')';
@@ -620,7 +622,8 @@ async function pageDevices(el) {
   const edit = d => modal(d.id ? 'Editar equipamento' : 'Novo equipamento', [
     h('div', { className: 'grid' }, field('Nome (ex.: Portaria entrada)', 'name', d.name, { required: true }), select('Tipo', 'type', d.type, deviceTypes),
       field('Endereço IP (antena: IP:porta)', 'host', d.host, { required: true }), field('Usuário do equipamento', 'username', d.username, { autocomplete: 'off' }),
-      secretField(d.id ? 'Senha (vazio = manter)' : 'Senha do equipamento', 'password')),
+      secretField(d.id ? 'Senha (vazio = manter)' : 'Senha do equipamento', 'password'),
+      select('Antena de entrada ou saída? (conta as vagas)', 'direction', d.direction || '', [['', 'Não se aplica'], ['entrada', 'Entrada'], ['saida', 'Saída']])),
     check('Ativo', 'active', d.id ? d.active : true),
   ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),

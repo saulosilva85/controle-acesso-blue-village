@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS employee_sync (
 -- os nomes dos perfis padrão são fixos
 UPDATE profiles SET name='Supervisor' WHERE key='supervisor' AND name<>'Supervisor';
 UPDATE profiles SET name='Porteiro' WHERE key='porteiro' AND name<>'Porteiro';
+-- vagas de garagem: o sentido de cada antena diz se o carro entrou ou saiu
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS direction TEXT;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inside BOOLEAN; -- vazio = na garagem
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS moved_at TIMESTAMPTZ;
+-- antenas já cadastradas: o sentido vem do nome (só enquanto nunca foi informado)
+UPDATE devices SET direction=CASE WHEN name ILIKE '%entrada%' THEN 'entrada' WHEN name ILIKE '%saida%' OR name ILIKE '%saída%' THEN 'saida' ELSE '' END
+  WHERE direction IS NULL AND type IN ('antena','controlid_uhf');
 CREATE TABLE IF NOT EXISTS vehicle_sync (
   vehicle_id BIGINT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,

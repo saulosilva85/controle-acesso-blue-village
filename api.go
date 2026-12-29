@@ -616,10 +616,20 @@ func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err != nil {
 		return err
 	}
+	occupied, free, err := a.parking(r.Context())
+	if err != nil {
+		return err
+	}
+	// sem uma antena de cada sentido os quadros de vagas não mudam
+	var directions int
+	if err := a.pool().QueryRow(r.Context(), "SELECT count(DISTINCT direction) FROM devices WHERE active AND direction IN ('entrada','saida')").Scan(&directions); err != nil {
+		return err
+	}
 	a.smu.Lock()
 	unknown := append([]UnknownRead{}, a.unknown...)
 	a.smu.Unlock()
-	writeJSON(w, 200, map[string]any{"residents": res, "vehicles": veh, "today": today, "denied": denied, "unknown": unknown})
+	writeJSON(w, 200, map[string]any{"residents": res, "vehicles": veh, "today": today, "denied": denied, "unknown": unknown,
+		"spots": totalSpots, "occupied": occupied, "free": free, "parking_ready": directions == 2})
 	return nil
 }
 

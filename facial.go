@@ -28,13 +28,14 @@ import (
 )
 
 type Device struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Host     string `json:"host"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Active   bool   `json:"active"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Host      string `json:"host"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+	Active    bool   `json:"active"`
+	Direction string `json:"direction"` // antena de "entrada" ou "saida"
 }
 
 // openPassword descriptografa a senha lida do banco. Se o backup veio de outro

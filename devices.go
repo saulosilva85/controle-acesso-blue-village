@@ -26,7 +26,7 @@ type UnknownRead struct {
 
 func (a *App) listDevices(w http.ResponseWriter, r *http.Request, _ User) error {
 	// a senha nunca volta para o navegador
-	return a.queryJSON(w, r.Context(), "SELECT id,name,type,host,username,active FROM devices ORDER BY name")
+	return a.queryJSON(w, r.Context(), "SELECT id,name,type,host,username,active,coalesce(direction,'') AS direction FROM devices ORDER BY name")
 }
 
 // accessPoints lista os leitores faciais (só nome) para liberar ou bloquear moradores.
@@ -46,6 +46,11 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	if !faceTypes[d.Type] && d.Type != "antena" && d.Type != uhfType {
 		return bad("Tipo inválido.")
 	}
+	if d.Type != "antena" && d.Type != uhfType {
+		d.Direction = ""
+	} else if d.Direction != "" && d.Direction != "entrada" && d.Direction != "saida" {
+		return bad("Sentido inválido.")
+	}
 	if d.Type == "antena" {
 		if _, _, err := net.SplitHostPort(d.Host); err != nil {
 			return bad("Para antena, informe IP:porta (ex.: 192.168.0.50:6000).")
@@ -56,8 +61,8 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if id := pathID(r); id == 0 {
-		_, err = a.pool().Exec(r.Context(), "INSERT INTO devices(name,type,host,username,password,active) VALUES($1,$2,$3,$4,$5,$6)",
-			d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
+		_, err = a.pool().Exec(r.Context(), "INSERT INTO devices(name,type,host,username,password,active,direction) VALUES($1,$2,$3,$4,$5,$6,$7)",
+			d.Name, d.Type, d.Host, d.Username, d.Password, d.Active, d.Direction)
 	} else {
 		var wasActive bool
 		if err := a.pool().QueryRow(r.Context(), "SELECT active FROM devices WHERE id=$1", id).Scan(&wasActive); errors.Is(err, pgx.ErrNoRows) {
@@ -66,9 +71,9 @@ func (a *App) saveDevice(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		// se o endereço mudar, a senha precisa ser digitada novamente
-		_, err = a.pool().Exec(r.Context(), `UPDATE devices SET name=$2,type=$3,username=$5,active=$7,
+		_, err = a.pool().Exec(r.Context(), `UPDATE devices SET name=$2,type=$3,username=$5,active=$7,direction=$8,
 		  password=CASE WHEN $6<>'' THEN $6 WHEN host=$4 THEN password ELSE '' END, host=$4 WHERE id=$1`,
-			id, d.Name, d.Type, d.Host, d.Username, d.Password, d.Active)
+			id, d.Name, d.Type, d.Host, d.Username, d.Password, d.Active, d.Direction)
 		if err == nil && d.Active && !wasActive {
 			err = pgx.BeginFunc(r.Context(), a.pool(), func(tx pgx.Tx) error { return queueAll(r.Context(), tx) })
 		}
@@ -184,9 +189,9 @@ func (a *App) registerRead(ctx context.Context, raw, source string) (bool, strin
 	tag := normTag(raw)
 	var plate, model, name, block, apt string
 	var active bool
-	var resident *int64
-	err := a.pool().QueryRow(ctx, `SELECT r.id,v.plate,v.model,r.name,r.block,r.apartment,v.active AND r.active
-	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.tag=$1`, tag).Scan(&resident, &plate, &model, &name, &block, &apt, &active)
+	var resident, vehicle *int64
+	err := a.pool().QueryRow(ctx, `SELECT r.id,v.id,v.plate,v.model,r.name,r.block,r.apartment,v.active AND r.active
+	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.tag=$1`, tag).Scan(&resident, &vehicle, &plate, &model, &name, &block, &apt, &active)
 	found := err == nil
 	if err != nil && err.Error() != "no rows in result set" {
 		return false, "", err
@@ -199,6 +204,11 @@ func (a *App) registerRead(ctx context.Context, raw, source string) (bool, strin
 		}
 	}
 	allowed := found && active
+	if allowed { // "source" é o nome do equipamento cadastrado
+		if err := movePassage(ctx, a.pool(), *vehicle, "name", source, 0); err != nil {
+			return false, "", err
+		}
+	}
 	// a antena lê a mesma tag várias vezes: registra uma vez a cada 30 s
 	key, now := source+"|"+tag, time.Now()
 	a.smu.Lock()

@@ -524,9 +524,9 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any, clock 
 	allowed, uid := num(l["event"]) == accessGranted, num(l["user_id"])
 	desc := "Tag não cadastrada no sistema"
 	var plate, model, name, block, apt string
-	var resident *int64
-	err := a.pool().QueryRow(ctx, `SELECT r.id,v.plate,v.model,r.name,r.block,r.apartment FROM vehicles v JOIN residents r ON r.id=v.resident_id
-	  WHERE v.id=$1 OR ($2<>'' AND v.antenna_code=$2) ORDER BY (v.id=$1) DESC LIMIT 1`, uid-vehicleIDBase, code).Scan(&resident, &plate, &model, &name, &block, &apt)
+	var resident, vehicle *int64
+	err := a.pool().QueryRow(ctx, `SELECT r.id,v.id,v.plate,v.model,r.name,r.block,r.apartment FROM vehicles v JOIN residents r ON r.id=v.resident_id
+	  WHERE v.id=$1 OR ($2<>'' AND v.antenna_code=$2) ORDER BY (v.id=$1) DESC LIMIT 1`, uid-vehicleIDBase, code).Scan(&resident, &vehicle, &plate, &model, &name, &block, &apt)
 	found := err == nil
 	if found {
 		desc = plate + " " + model + " - " + name + " (bloco " + block + ", ap " + apt + ")"
@@ -554,6 +554,11 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any, clock 
 	if !dup && code != "" {
 		if _, err := tx.Exec(ctx, "INSERT INTO events(at,source,credential,allowed,description,resident_id) VALUES(now()-make_interval(secs=>$6),$1,$2,$3,$4,$5)",
 			d.Name, code, allowed, desc, resident, readAge(clock, num(l["time"]))); err != nil {
+			return err
+		}
+	}
+	if found && allowed {
+		if err := movePassage(ctx, tx, *vehicle, "id", d.ID, readAge(clock, num(l["time"]))); err != nil {
 			return err
 		}
 	}

@@ -311,6 +311,40 @@ func TestSistema(t *testing.T) {
 	if age < 7190 || age > 7260 {
 		t.Fatalf("horário da leitura acumulada: %v s atrás", age)
 	}
+	// vagas: a antena de saída libera a da unidade e a de entrada ocupa de novo
+	spots := func() (s struct {
+		Spots, Occupied, Free int
+		Ready                 bool `json:"parking_ready"`
+	}) {
+		json.Unmarshal(req("GET", "/api/summary", nil, 200), &s)
+		return s
+	}
+	passage := func(logID int, direction string, secondsAgo float64) {
+		app.pool().Exec(ctx, "UPDATE devices SET direction=$2 WHERE id=$1", devs[0].ID, direction)
+		ant.add("access_logs", map[string]any{"id": float64(logID), "event": 7.0, "user_id": float64(vehicleIDBase + 1),
+			"card_value": float64(1000 + logID), "time": 100000 - secondsAgo})
+		if err := app.pollAntenna(ctx, devs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// outro carro da mesma unidade dentro mantém a vaga ocupada; aqui ele já saiu
+	app.pool().Exec(ctx, "UPDATE vehicles SET inside=FALSE WHERE id<>1")
+	start := spots()
+	if start.Spots != 192 || start.Occupied < 1 || start.Free != 192-start.Occupied || start.Ready {
+		t.Fatalf("vagas no início: %+v", start)
+	}
+	passage(5, "saida", 0)
+	if out := spots(); out.Occupied != start.Occupied-1 || out.Free != start.Free+1 {
+		t.Fatalf("saída deveria liberar a vaga: %+v %+v", start, out)
+	}
+	passage(6, "entrada", 3600) // leitura antiga não desfaz a saída
+	if out := spots(); out.Free != start.Free+1 {
+		t.Fatalf("leitura atrasada mudou a vaga: %+v", out)
+	}
+	passage(7, "entrada", 0)
+	if out := spots(); out.Occupied != start.Occupied {
+		t.Fatalf("entrada deveria ocupar a vaga: %+v", out)
+	}
 	if !strings.Contains(string(req("GET", "/api/summary", nil, 200)), "C:777") {
 		t.Fatal("tag desconhecida deveria aparecer na portaria")
 	}
