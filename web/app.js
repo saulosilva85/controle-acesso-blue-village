@@ -401,8 +401,7 @@ async function pageResidents(el) {
     return table(['Nome', 'Bloco', 'Apto/Casa', 'Telefone', 'Veículos', 'Acesso', 'Facial', 'Situação', ''], l.map(r => [
       r.name, r.block, r.apartment, r.phone, String(r.vehicles),
       r.blocked_names ? h('span', { className: 'no' }, 'Bloqueado: ' + r.blocked_names) : 'Todos',
-      !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
-        h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
+      facialStatus(r),
       situation(r),
       h('div', null, can('moradores_editar') && btn('Editar', () => residentModal(r), 'alt'), can('veiculos_editar') && btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
         me.role === 'admin' && btn('Excluir', async () => {
@@ -423,11 +422,12 @@ function toJPEG(source, width, height) {
   return url.split(',')[1];
 }
 
-async function residentModal(r) {
+// foto facial, consentimento e locais liberados (moradores e funcionários)
+async function facialFields(r, base, who) {
   let photo = r.has_photo ? 'keep' : '';
   const img = h('img', { className: 'photo', alt: 'Foto facial' });
   const show = b64 => b64 ? img.src = 'data:image/jpeg;base64,' + b64 : img.removeAttribute('src');
-  if (r.has_photo) show((await api('GET', 'residents/' + r.id + '/photo')).photo);
+  if (r.has_photo) show((await api('GET', base + '/' + r.id + '/photo')).photo);
   const video = h('video', { className: 'hidden', autoplay: true, muted: true, playsInline: true });
   const snap = btn('Capturar', () => {
     if (!video.videoWidth) return;
@@ -448,6 +448,23 @@ async function residentModal(r) {
   });
   const points = await api('GET', 'access-points');
   const access = points.map(p => check(p.name, 'allow_' + p.id, !(r.blocked || []).includes(p.id)));
+  return {
+    nodes: [h('h2', null, 'Reconhecimento facial'), img, h('div', null, camera, snap,
+      btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file.root,
+      check('O ' + who + ' autorizou o uso da foto facial para controle de acesso (LGPD)', 'consent', r.consent),
+      h('h2', null, 'Locais liberados (reconhecimento facial)'),
+      points.length ? [h('p', { className: 'muted' }, 'Desmarque os locais em que esta pessoa NÃO pode entrar. Ex.: academia para crianças.'), access]
+        : h('p', { className: 'muted' }, 'Nenhum leitor facial cadastrado em Equipamentos.')],
+    values: f => ({ photo, blocked: points.filter(p => !f['allow_' + p.id]).map(p => p.id) }),
+  };
+}
+
+// situação do envio da foto aos leitores
+const facialStatus = r => !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
+  h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva');
+
+async function residentModal(r) {
+  const facial = await facialFields(r, 'residents', 'morador (ou responsável)');
   modal(r.id ? 'Editar morador' : 'Novo morador', [
     h('div', { className: 'grid' },
       field('Nome completo', 'name', r.name, { required: true }), field('CPF', 'cpf', r.cpf), field('RG', 'rg', r.rg),
@@ -455,15 +472,10 @@ async function residentModal(r) {
       field('Apartamento/Casa', 'apartment', r.apartment, { required: true }),
       select('Vínculo', 'kind', r.kind, [['proprietario', 'Proprietário'], ['inquilino', 'Inquilino'], ['dependente', 'Dependente']])),
     field('Observações', 'notes', r.notes),
-    h('h2', null, 'Reconhecimento facial'), img, h('div', null, camera, snap,
-      btn('Remover foto', () => { photo = ''; show(''); }, 'alt')), video, file.root,
-    check('O morador (ou responsável) autorizou o uso da foto facial para controle de acesso (LGPD)', 'consent', r.consent),
-    h('h2', null, 'Locais liberados (reconhecimento facial)'),
-    points.length ? [h('p', { className: 'muted' }, 'Desmarque os locais em que este morador NÃO pode entrar. Ex.: academia para crianças.'), access]
-      : h('p', { className: 'muted' }, 'Nenhum leitor facial cadastrado em Equipamentos.'),
+    facial.nodes,
     activeFields('Cadastro ativo (desmarque para bloquear o acesso)', r),
   ], async f => {
-    const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, photo, blocked: points.filter(p => !f['allow_' + p.id]).map(p => p.id) });
+    const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, ...facial.values(f) });
     if (res.warnings.length) toast('Salvo, mas houve falha no leitor facial: ' + res.warnings.join('; '), true);
     else toast('Morador salvo.');
     setTimeout(render, 0);
@@ -515,24 +527,34 @@ async function pageEmployees(el) {
   const admin = me.role === 'admin';
   const roles = profiles.filter(p => p.assignable).map(p => [p.key, p.name]);
   const profileName = key => (profiles.find(p => p.key === key) || { name: key }).name;
-  const edit = e => modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
+  const edit = async e => {
+  const facial = await facialFields(e, 'employees', 'funcionário');
+  modal(e.id ? 'Editar funcionário' : 'Novo funcionário', [
     h('div', { className: 'grid' }, field('Nome', 'name', e.name, { required: true }), field('CPF', 'cpf', e.cpf), field('Telefone', 'phone', e.phone),
       field('Usuário de acesso', 'username', e.username, { required: true }),
       secretField(e.id ? 'Nova senha (deixe vazio para manter)' : 'Senha', 'password', { required: !e.id }),
       select('Perfil', 'role', e.role || 'porteiro', roles)),
-    check('Ativo', 'active', e.id ? e.active : true),
-  ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); toast('Funcionário salvo.'); setTimeout(render, 0); });
+    facial.nodes,
+    activeFields('Cadastro ativo (desmarque para bloquear o acesso ao sistema e ao condomínio)', e),
+  ], async f => {
+    const res = await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), { ...f, ...facial.values(f) });
+    if (res.warnings.length) toast('Salvo, mas houve falha no leitor facial: ' + res.warnings.join('; '), true);
+    else toast('Funcionário salvo.');
+    setTimeout(render, 0);
+  });
+  };
   el.append(h('div', { className: 'bar' }, roles.length > 0 && btn('Novo funcionário', () => edit({}))),
-    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, status(e.active),
+    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Facial', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, facialStatus(e), situation(e),
       h('div', null, roles.some(r => r[0] === e.role) && btn('Editar', () => edit(e), 'alt'),
         admin && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
-          if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema.', 'Excluir')) return;
+          if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema. A foto continua gravada nos leitores faciais, sem acesso.', 'Excluir')) return;
           await api('DELETE', 'employees/' + e.id); toast('Funcionário excluído.'); render();
         }, 'danger'))])));
   if (!admin) return;
 
   const editProfile = p => modal(p.key ? 'Editar perfil' : 'Novo perfil', [
-    field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40 }),
+    field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40, readOnly: !!p.builtin }),
+    p.builtin && h('p', { className: 'muted' }, 'O nome deste perfil padrão não pode ser alterado.'),
     h('p', { className: 'muted' }, 'Marque o que este perfil pode fazer. A tela da Portaria é liberada para todos. Excluir, Equipamentos, Backup e Logs são exclusivos do Administrador. Quem cadastra funcionários só alcança os perfis com menos permissões que o seu: se marcar aqui algo que o Supervisor não tem, ele deixa de cadastrar este perfil.'),
     permissions.map(x => check(x.label, 'perm_' + x.key, (p.permissions || []).includes(x.key))),
   ], async f => {

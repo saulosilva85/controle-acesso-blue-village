@@ -95,6 +95,27 @@ ALTER TABLE residents ADD COLUMN IF NOT EXISTS inactive_by TEXT;
 ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_reason TEXT;
 ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_at TIMESTAMPTZ;
 ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_by TEXT;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS photo TEXT;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS consent BOOLEAN;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS inactive_reason TEXT;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS inactive_at TIMESTAMPTZ;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS inactive_by TEXT;
+CREATE TABLE IF NOT EXISTS employee_blocks (
+  employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  PRIMARY KEY (employee_id, device_id)
+);
+CREATE TABLE IF NOT EXISTS employee_sync (
+  employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  ok BOOLEAN NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (employee_id, device_id)
+);
+-- os nomes dos perfis padrão são fixos
+UPDATE profiles SET name='Supervisor' WHERE key='supervisor' AND name<>'Supervisor';
+UPDATE profiles SET name='Porteiro' WHERE key='porteiro' AND name<>'Porteiro';
 CREATE TABLE IF NOT EXISTS vehicle_sync (
   vehicle_id BIGINT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -122,7 +143,7 @@ CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at DESC);
 `
 
 // Ordem respeita as chaves estrangeiras (usada no backup/restauração).
-var tables = []string{"profiles", "employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "vehicle_sync", "events"}
+var tables = []string{"profiles", "employees", "residents", "vehicles", "devices", "access_blocks", "sync_status", "vehicle_sync", "employee_blocks", "employee_sync", "events"}
 
 func buildDSN(host, port, user, pass, db string) string {
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=prefer"}
@@ -205,6 +226,6 @@ func ensureAdmin(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	_, err := pool.Exec(ctx, `INSERT INTO employees(name,username,password_hash,role) VALUES('Administrador','admin',$1,'admin')
-	  ON CONFLICT (username) DO UPDATE SET password_hash=$1, role='admin', active=TRUE`, defaultAdminHash)
+	  ON CONFLICT (username) DO UPDATE SET password_hash=$1, role='admin', active=TRUE, inactive_reason=NULL, inactive_at=NULL, inactive_by=NULL`, defaultAdminHash)
 	return err
 }

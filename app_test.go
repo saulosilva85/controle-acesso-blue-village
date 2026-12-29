@@ -61,6 +61,10 @@ func TestSistema(t *testing.T) {
 		mu.Lock()
 		calls = append(calls, r.URL.Path+"?"+r.URL.Query().Get("action"))
 		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "load_objects.fcgi") {
+			io.WriteString(w, `{}`)
+			return
+		}
 		io.WriteString(w, `{"session":"s","success":true}`)
 	}))
 	defer fake.Close()
@@ -302,7 +306,8 @@ func TestSistema(t *testing.T) {
 		t.Fatalf("o bloqueio deveria tirar só o acesso: %v", ant.objects)
 	}
 	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123457", "active": false, "inactive_reason": "teste"}, 200)
-	if ant.count("cards") != vehicles || ant.count("user_access_rules") != vehicles-1 {
+	// a tag antiga não é apagada: fica guardada em um usuário sem acesso
+	if ant.count("cards") != vehicles+1 || ant.count("user_access_rules") != vehicles-1 {
 		t.Fatalf("troca da tag de veículo desativado: %v", ant.objects)
 	}
 	// desativar exige o motivo
@@ -311,7 +316,7 @@ func TestSistema(t *testing.T) {
 		t.Fatal("o motivo deveria aparecer na lista")
 	}
 	req("DELETE", "/api/residents/1", nil, 200)
-	if ant.count("cards") != vehicles || ant.count("users") != vehicles+1 || ant.count("user_access_rules") != 0 {
+	if ant.count("cards") != vehicles+1 || ant.count("users") != vehicles+2 || ant.count("user_access_rules") != 0 {
 		t.Fatalf("exclusão não apaga da antena, só tira o acesso: %v", ant.objects)
 	}
 	// a tag de um veículo excluído pode ser cadastrada de novo
@@ -319,7 +324,7 @@ func TestSistema(t *testing.T) {
 	var newOwner struct{ ID int64 }
 	json.Unmarshal(out, &newOwner)
 	out = req("POST", "/api/vehicles", map[string]any{"resident_id": newOwner.ID, "plate": "NEW1A23", "model": "Uno", "tag": "123457", "active": true}, 200)
-	if !strings.Contains(string(out), `"warnings":[]`) || ant.count("cards") != vehicles || ant.count("user_access_rules") != 1 {
+	if !strings.Contains(string(out), `"warnings":[]`) || ant.count("cards") != vehicles+1 || ant.count("user_access_rules") != 1 {
 		t.Fatalf("reaproveitar a tag: %s %v", out, ant.objects)
 	}
 
@@ -363,6 +368,89 @@ func TestSistema(t *testing.T) {
 		t.Fatal("restauração deveria bloquear o morador novo no leitor")
 	}
 	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+
+	// ---- funcionários com reconhecimento facial ----
+	setGym := func(online bool) {
+		gymMu.Lock()
+		defer gymMu.Unlock()
+		gymOnline, gymCalls = online, nil
+	}
+	setGym(true)
+	worker := map[string]any{"name": "Jardineiro", "username": "jardim", "password": "segredo1", "role": "porteiro", "active": true,
+		"photo": base64.StdEncoding.EncodeToString(img.Bytes()), "consent": false, "blocked": []int64{}}
+	req("POST", "/api/employees", worker, 400) // sem consentimento
+	worker["consent"] = true
+	out = req("POST", "/api/employees", worker, 200)
+	var emp struct{ ID int64 }
+	json.Unmarshal(out, &emp)
+	path := fmt.Sprintf("/api/employees/%d", emp.ID)
+	if !gymSaw("AccessFace.cgi?insertMulti") {
+		t.Fatalf("a foto do funcionário deveria ir para o leitor: %s %v", out, gymCalls)
+	}
+	if !strings.Contains(string(req("GET", path+"/photo", nil, 200)), `"photo":"/9j/`) {
+		t.Fatal("foto do funcionário")
+	}
+	setGym(true)
+	worker["photo"], worker["active"], worker["password"] = "keep", false, ""
+	req("PUT", path, worker, 400) // sem motivo
+	worker["inactive_reason"] = "Fim do contrato"
+	req("PUT", path, worker, 200)
+	if !gymSaw("AccessUser.cgi?updateMulti") || gymSaw("removeMulti") {
+		t.Fatalf("desativar só bloqueia: %v", gymCalls)
+	}
+	if !strings.Contains(string(req("GET", "/api/employees", nil, 200)), `"inactive_reason":"Fim do contrato"`) {
+		t.Fatal("motivo do funcionário")
+	}
+	setGym(false)
+	req("DELETE", path, nil, 409)
+	setGym(true)
+	req("DELETE", path, nil, 200)
+	if !gymSaw("AccessUser.cgi?updateMulti") || gymSaw("removeMulti") {
+		t.Fatalf("excluir só bloqueia: %v", gymCalls)
+	}
+
+	// excluir bloqueia mesmo sem registro de envio (leitor cadastrado de novo)
+	out = req("POST", "/api/residents", map[string]any{"name": "Sem Envio", "apartment": "3", "active": true}, 200)
+	var lone struct{ ID int64 }
+	json.Unmarshal(out, &lone)
+	setGym(true)
+	req("DELETE", fmt.Sprintf("/api/residents/%d", lone.ID), nil, 200)
+	if !gymSaw("AccessUser.cgi?updateMulti") {
+		t.Fatal("a exclusão deveria bloquear em todos os leitores")
+	}
+
+	// restaurar não reaproveita números já usados nos aparelhos
+	snapshot := req("GET", "/api/backup", nil, 200)
+	out = req("POST", "/api/residents", map[string]any{"name": "Depois do Backup", "apartment": "4", "active": true}, 200)
+	var before, after struct{ ID int64 }
+	json.Unmarshal(out, &before)
+	req("POST", "/api/backup/restore", snapshot, 200)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	out = req("POST", "/api/residents", map[string]any{"name": "Outro", "apartment": "4", "active": true}, 200)
+	json.Unmarshal(out, &after)
+	if after.ID <= before.ID {
+		t.Fatalf("número reaproveitado: %d depois de %d", after.ID, before.ID)
+	}
+
+	// perfis padrão não mudam de nome
+	req("PUT", "/api/profiles/porteiro", map[string]any{"name": "Vigia", "permissions": []string{"moradores", "veiculos"}}, 200)
+	if strings.Contains(string(req("GET", "/api/profiles", nil, 200)), "Vigia") {
+		t.Fatal("o nome do perfil padrão não pode mudar")
+	}
+
+	// tag nova que não pode ser gravada: a anterior deixa de abrir o portão
+	setGym(true)
+	out = req("POST", "/api/vehicles", map[string]any{"resident_id": after.ID, "plate": "TRC1A23", "model": "Gol", "tag": "999", "active": true}, 200)
+	rules := ant.count("user_access_rules")
+	var trc int64
+	app.pool().QueryRow(ctx, "SELECT id FROM vehicles WHERE plate='TRC1A23'").Scan(&trc)
+	out = req("PUT", fmt.Sprintf("/api/vehicles/%d", trc), map[string]any{"resident_id": after.ID, "plate": "TRC1A23", "model": "Gol", "tag": "ABCXYZ", "active": true}, 200)
+	if strings.Contains(string(out), `"warnings":[]`) || ant.count("user_access_rules") != rules-1 {
+		t.Fatalf("a tag antiga deveria perder o acesso: %s %v", out, ant.objects)
+	}
+	if ant.called("destroy_objects cards") || ant.called("destroy_objects uhf_tags") || ant.called("destroy_objects users") {
+		t.Fatal("nada pode ser apagado da antena")
+	}
 
 	// trocar a tag descarta o código lido da tag antiga
 	var owner int64

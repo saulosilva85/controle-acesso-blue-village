@@ -58,10 +58,20 @@ type Employee struct {
 	CPF      string `json:"cpf"`
 	Phone    string `json:"phone"`
 	Active   bool   `json:"active"`
+	Photo    string `json:"photo"` // JPEG em base64; "keep" mantém a atual
+	Consent  bool   `json:"consent"`
+	Reason   string `json:"inactive_reason"`
+	// leitores faciais em que o funcionário NÃO pode entrar; ausente = não alterar
+	Blocked *[]int64 `json:"blocked"`
 }
 
 func (a *App) listEmployees(w http.ResponseWriter, r *http.Request, _ User) error {
-	return a.queryJSON(w, r.Context(), "SELECT id,name,username,role,cpf,phone,active FROM employees ORDER BY name")
+	return a.queryJSON(w, r.Context(), `SELECT e.id,e.name,e.username,e.role,e.cpf,e.phone,e.active,coalesce(e.consent,FALSE) AS consent,coalesce(e.photo,'')<>'' AS has_photo,
+	  coalesce(e.inactive_reason,'') AS inactive_reason,e.inactive_at,coalesce(e.inactive_by,'') AS inactive_by,
+	  (SELECT coalesce(json_agg(b.device_id),'[]') FROM employee_blocks b WHERE b.employee_id=e.id) AS blocked,
+	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM employee_sync s JOIN devices d ON d.id=s.device_id WHERE s.employee_id=e.id AND NOT s.ok) AS sync_error,
+	  (SELECT count(*) FROM employee_sync s WHERE s.employee_id=e.id AND s.ok AND s.message<>'bloqueado') AS synced
+	  FROM employees e ORDER BY e.name`)
 }
 
 func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error {
@@ -70,6 +80,8 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 		return err
 	}
 	e.Name, e.Username = strings.TrimSpace(e.Name), strings.ToLower(strings.TrimSpace(e.Username))
+	a.records.Lock()
+	defer a.records.Unlock()
 	id := pathID(r)
 	if e.Password == "blue@blue" {
 		return bad("Escolha uma senha diferente da senha padrão.")
@@ -114,6 +126,16 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 			return bad("O nome de usuário do admin do sistema não pode ser alterado.")
 		}
 	}
+	if err := checkReason(e.Active, &e.Reason); err != nil {
+		return err
+	}
+	keepPhoto := e.Photo == "keep"
+	if keepPhoto {
+		e.Photo = ""
+	}
+	if err := checkPhoto(e.Photo, keepPhoto, e.Consent, "funcionário"); err != nil {
+		return err
+	}
 	hash := ""
 	if e.Password != "" {
 		h, err := bcrypt.GenerateFromPassword([]byte(e.Password), bcrypt.DefaultCost)
@@ -122,28 +144,52 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 		}
 		hash = string(h)
 	}
-	if id == 0 {
-		_, err = a.pool().Exec(r.Context(), "INSERT INTO employees(name,username,password_hash,role,cpf,phone,active) VALUES($1,$2,$3,$4,$5,$6,$7)",
-			e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active)
+	isNew := id == 0
+	tx, err := a.pool().Begin(r.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(r.Context())
+	if isNew {
+		err = tx.QueryRow(r.Context(), "INSERT INTO employees(name,username,password_hash,role,cpf,phone,active,consent,photo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+			e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active, e.Consent, e.Photo).Scan(&id)
 	} else {
-		_, err = a.pool().Exec(r.Context(), "UPDATE employees SET name=$2,username=$3,password_hash=coalesce(nullif($4,''),password_hash),role=$5,cpf=$6,phone=$7,active=$8 WHERE id=$1",
-			id, e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active)
+		_, err = tx.Exec(r.Context(), `UPDATE employees SET name=$2,username=$3,password_hash=coalesce(nullif($4,''),password_hash),role=$5,cpf=$6,phone=$7,active=$8,
+		  consent=$9,photo=CASE WHEN $11 THEN photo ELSE $10 END WHERE id=$1`, id, e.Name, e.Username, hash, e.Role, e.CPF, e.Phone, e.Active, e.Consent, e.Photo, keepPhoto)
 	}
 	if err != nil {
 		return err
 	}
+	if err := saveReason(r.Context(), tx, "employees", id, e.Reason, who(u)); err != nil {
+		return err
+	}
+	if e.Blocked != nil {
+		if _, err := tx.Exec(r.Context(), "DELETE FROM employee_blocks WHERE employee_id=$1", id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), "INSERT INTO employee_blocks(employee_id,device_id) SELECT $1,id FROM devices WHERE id=ANY($2)", id, *e.Blocked); err != nil {
+			return err
+		}
+	}
+	if err := markFace(r.Context(), tx, employeeFaces, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		return err
+	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	saved := e.Name + " (" + e.Username + "), perfil " + roleName
 	if !e.Active {
-		saved += ", INATIVO"
+		saved += ", INATIVO (motivo: " + e.Reason + ")"
 	}
-	if id != 0 && e.Password != "" {
+	if !isNew && e.Password != "" {
 		saved += ", senha redefinida"
 	}
-	a.audit(r.Context(), who(u), created(id == 0, "funcionário"), saved)
-	if id != 0 && (e.Password != "" || !e.Active) {
+	a.audit(r.Context(), who(u), created(isNew, "funcionário"), saved)
+	if !isNew && (e.Password != "" || !e.Active) {
 		a.dropSessions(r, id) // senha trocada ou acesso suspenso encerra as sessões abertas
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]any{"id": id, "warnings": a.syncPerson(r.Context(), employeeFaces, id)})
 	return nil
 }
 
@@ -160,6 +206,20 @@ func (a *App) deleteEmployee(w http.ResponseWriter, r *http.Request, u User) err
 		return bad("O usuário admin do sistema não pode ser excluído.")
 	}
 	removed := a.label(r.Context(), employeeLabel, id)
+	a.records.Lock()
+	defer a.records.Unlock()
+	// desativa antes: perde o acesso ao sistema e nenhum reenvio grava a pessoa de novo
+	if _, err := a.pool().Exec(r.Context(), "UPDATE employees SET active=FALSE,inactive_reason=coalesce(inactive_reason,'Exclusão pendente'),inactive_at=coalesce(inactive_at,now()) WHERE id=$1", id); err != nil {
+		return err
+	}
+	a.dropSessions(r, id)
+	if _, err := a.pool().Exec(r.Context(), "UPDATE employee_sync SET ok=FALSE,message='pendente' WHERE employee_id=$1", id); err != nil {
+		return err
+	}
+	if failed := a.blockOnDevices(r.Context(), employeeFaces, id); len(failed) > 0 {
+		a.audit(r.Context(), who(u), "Desativou funcionário (exclusão pendente nos aparelhos)", removed)
+		return httpError{409, "O funcionário foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
+	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM employees WHERE id=$1", id); err != nil {
 		return err
 	}
@@ -244,6 +304,29 @@ func (a *App) residentPhoto(w http.ResponseWriter, r *http.Request, _ User) erro
 	return nil
 }
 
+// checkPhoto valida a foto facial e exige o consentimento (LGPD).
+func checkPhoto(photo string, keep, consent bool, who string) error {
+	if photo != "" {
+		raw, err := base64.StdEncoding.DecodeString(photo)
+		if err != nil || http.DetectContentType(raw) != "image/jpeg" || len(raw) > 100*1024 {
+			return bad("A foto deve ser um JPEG de até 100 KB.")
+		}
+	}
+	if (photo != "" || keep) && !consent {
+		return bad("Para guardar a foto facial é preciso registrar o consentimento do " + who + " (LGPD).")
+	}
+	return nil
+}
+
+func (a *App) employeePhoto(w http.ResponseWriter, r *http.Request, _ User) error {
+	var p string
+	if err := a.pool().QueryRow(r.Context(), "SELECT coalesce(photo,'') FROM employees WHERE id=$1", pathID(r)).Scan(&p); err != nil {
+		return httpError{404, "Sem foto."}
+	}
+	writeJSON(w, 200, map[string]string{"photo": p})
+	return nil
+}
+
 func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error {
 	var m Resident
 	if err := decode(r, &m); err != nil {
@@ -260,20 +343,16 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error
 	if err := checkReason(m.Active, &m.Reason); err != nil {
 		return err
 	}
+	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
+	defer a.records.Unlock()
 	id := pathID(r)
 	isNew := id == 0
 	keepPhoto := m.Photo == "keep"
 	if keepPhoto {
 		m.Photo = ""
 	}
-	if m.Photo != "" {
-		raw, err := base64.StdEncoding.DecodeString(m.Photo)
-		if err != nil || http.DetectContentType(raw) != "image/jpeg" || len(raw) > 100*1024 {
-			return bad("A foto deve ser um JPEG de até 100 KB.")
-		}
-	}
-	if (m.Photo != "" || keepPhoto) && !m.Consent {
-		return bad("Para guardar a foto facial é preciso registrar o consentimento do morador (LGPD).")
+	if err := checkPhoto(m.Photo, keepPhoto, m.Consent, "morador"); err != nil {
+		return err
 	}
 	args := []any{m.Name, m.CPF, m.RG, m.Phone, m.Email, m.Block, m.Apartment, m.Kind, m.Notes, m.Consent, m.Active, m.Photo}
 	// cadastro e bloqueios são gravados juntos, antes de qualquer envio aos leitores
@@ -318,14 +397,20 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error
 	}
 	r = r.WithContext(context.WithoutCancel(r.Context()))
 	a.audit(r.Context(), who(u), created(isNew, "morador"), a.label(r.Context(), residentLabel, id))
-	warnings := a.syncResident(r.Context(), id)
+	warnings := a.syncPerson(r.Context(), residentFaces, id)
 	// bloquear ou reativar o morador vale também para os veículos nas antenas
-	warnings = append(warnings, a.syncVehicles(r.Context(), a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)...)
+	if vehicles, err := a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id); err != nil {
+		warnings = append(warnings, err.Error())
+	} else {
+		warnings = append(warnings, a.syncVehicles(r.Context(), vehicles...)...)
+	}
 	writeJSON(w, 200, map[string]any{"id": id, "warnings": warnings})
 	return nil
 }
 
 func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) error {
+	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
+	defer a.records.Unlock()
 	id := pathID(r)
 	removed := a.label(r.Context(), residentLabel, id)
 	// desativa antes: nenhum reenvio em andamento pode gravar a pessoa de novo
@@ -341,8 +426,12 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	// Nada é apagado dos aparelhos. O cadastro só sai do sistema depois do acesso bloqueado neles.
-	failed := a.blockVehicles(r.Context(), a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)...)
-	if failed = append(failed, a.blockOnDevices(r.Context(), id)...); len(failed) > 0 {
+	vehicles, err := a.vehicleIDs(r.Context(), "SELECT id FROM vehicles WHERE resident_id=$1", id)
+	if err != nil {
+		return err
+	}
+	failed := a.blockVehicles(r.Context(), vehicles...)
+	if failed = append(failed, a.blockOnDevices(r.Context(), residentFaces, id)...); len(failed) > 0 {
 		a.audit(r.Context(), who(u), "Desativou morador (exclusão pendente nos aparelhos)", removed)
 		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
 	}
@@ -402,6 +491,8 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 	if err := checkReason(v.Active, &v.Reason); err != nil {
 		return err
 	}
+	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
+	defer a.records.Unlock()
 	id := pathID(r)
 	isNew := id == 0
 	tx, err := a.pool().Begin(r.Context())
@@ -441,6 +532,8 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 }
 
 func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) error {
+	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
+	defer a.records.Unlock()
 	id := pathID(r)
 	removed := a.label(r.Context(), vehicleLabel, id)
 	if tag, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE,inactive_reason=coalesce(inactive_reason,'Exclusão pendente'),inactive_at=coalesce(inactive_at,now()) WHERE id=$1", id); err != nil {
@@ -504,6 +597,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/profiles/{key}", a.auth(a.saveProfile, adm))
 	mux.HandleFunc("DELETE /api/profiles/{key}", a.auth(a.deleteProfile, adm))
 	mux.HandleFunc("GET /api/employees", a.auth(a.listEmployees, permEmployees))
+	mux.HandleFunc("GET /api/employees/{id}/photo", a.auth(a.employeePhoto, permEmployees))
 	mux.HandleFunc("POST /api/employees", a.auth(a.saveEmployee, permEmployees))
 	mux.HandleFunc("PUT /api/employees/{id}", a.auth(a.saveEmployee, permEmployees))
 	mux.HandleFunc("DELETE /api/employees/{id}", a.auth(a.deleteEmployee, adm))
@@ -517,7 +611,7 @@ func (a *App) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/vehicles/{id}", a.auth(a.saveVehicle, permVehiclesEdit))
 	mux.HandleFunc("DELETE /api/vehicles/{id}", a.auth(a.deleteVehicle, adm))
 	mux.HandleFunc("GET /api/events", a.auth(a.listEvents))
-	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints, permResidents))
+	mux.HandleFunc("GET /api/access-points", a.auth(a.accessPoints, permResidents, permEmployees))
 	mux.HandleFunc("GET /api/devices", a.auth(a.listDevices, adm))
 	mux.HandleFunc("POST /api/devices", a.auth(a.saveDevice, adm))
 	mux.HandleFunc("PUT /api/devices/{id}", a.auth(a.saveDevice, adm))

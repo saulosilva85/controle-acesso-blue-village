@@ -46,6 +46,7 @@ type App struct {
 	cfg         Config
 	db          *pgxpool.Pool
 	ctx         context.Context
+	records     sync.Mutex // gravações e exclusões de moradores e veículos
 	smu         sync.Mutex
 	sessions    map[string]session
 	fails       map[string][]time.Time

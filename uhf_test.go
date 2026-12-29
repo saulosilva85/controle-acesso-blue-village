@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -14,6 +15,7 @@ type fakeAntenna struct {
 	mu      sync.Mutex
 	objects map[string][]map[string]any
 	next    int
+	log     []string
 	*httptest.Server
 }
 
@@ -41,6 +43,7 @@ func newFakeAntenna() *fakeAntenna {
 			}
 			return true
 		}
+		f.log = append(f.log, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".fcgi")+" "+in.Object)
 		switch strings.TrimPrefix(r.URL.Path, "/") {
 		case "login.fcgi":
 			w.Write([]byte(`{"session":"s"}`))
@@ -89,6 +92,12 @@ func newFakeAntenna() *fakeAntenna {
 		}
 	}))
 	return f
+}
+
+func (f *fakeAntenna) called(what string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.log, what)
 }
 
 func (f *fakeAntenna) count(object string) int {

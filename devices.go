@@ -143,7 +143,11 @@ func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	a.audit(r.Context(), who(u), "Sincronizou equipamento", d.Name)
 	if d.Type == uhfType {
 		ok, failed := 0, 0
-		for _, id := range a.vehicleIDs(r.Context(), "SELECT id FROM vehicles ORDER BY id") {
+		ids, err := a.vehicleIDs(r.Context(), "SELECT id FROM vehicles ORDER BY id")
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
 			if a.syncVehicle(r.Context(), d, id) != nil {
 				failed++
 			} else {
@@ -153,24 +157,22 @@ func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, u User) error {
 		writeJSON(w, 200, map[string]int{"ok": ok, "failed": failed})
 		return nil
 	}
-	rows, err := a.pool().Query(r.Context(), `SELECT id FROM residents WHERE (active AND photo<>'') OR id IN (SELECT resident_id FROM sync_status WHERE device_id=$1)`, d.ID)
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
 	ok, failed := 0, 0
-	for _, id := range ids {
-		if a.syncOne(r.Context(), d, id) != nil {
-			failed++
-		} else {
-			ok++
+	for _, k := range faceKinds {
+		rows, err := a.pool().Query(r.Context(), "SELECT id FROM "+k.table+" WHERE (active AND coalesce(photo,'')<>'') OR NOT active OR id IN (SELECT "+k.column+" FROM "+k.sync+" WHERE device_id=$1)", d.ID)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if a.syncOne(r.Context(), d, k, id) != nil {
+				failed++
+			} else {
+				ok++
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]int{"ok": ok, "failed": failed})

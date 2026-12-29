@@ -158,12 +158,6 @@ func (d intelbras) Test(ctx context.Context) error {
 	return err
 }
 
-// clear apaga o cadastro antigo só para regravá-lo em seguida com a foto atual.
-func (d intelbras) clear(ctx context.Context, uid string) {
-	_, _ = d.c.call(ctx, "GET", "/cgi-bin/AccessFace.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
-	_, _ = d.c.call(ctx, "GET", "/cgi-bin/AccessUser.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
-}
-
 // Block encerra a validade do cadastro no passado.
 func (d intelbras) Block(ctx context.Context, id int64, name string) error {
 	uid := strconv.FormatInt(id, 10)
@@ -183,14 +177,23 @@ func (d intelbras) Upsert(ctx context.Context, id int64, name string, photo []by
 		return err
 	}
 	uid := strconv.FormatInt(id, 10)
-	d.clear(ctx, uid) // pode não existir ainda
 	user := map[string]any{"UserID": uid, "UserName": name, "UserType": 0, "Authority": 2, "Doors": []int{0}, "TimeSections": []int{255},
 		"ValidFrom": "2020-01-01 00:00:00", "ValidTo": "2037-12-31 23:59:59"}
-	if _, err := d.c.json(ctx, "POST", "/cgi-bin/AccessUser.cgi?action=insertMulti", map[string]any{"UserList": []any{user}}); err != nil {
+	if err := d.save(ctx, "AccessUser", map[string]any{"UserList": []any{user}}); err != nil {
 		return err
 	}
 	face := map[string]any{"UserID": uid, "PhotoData": []string{base64.StdEncoding.EncodeToString(photo)}}
-	_, err := d.c.json(ctx, "POST", "/cgi-bin/AccessFace.cgi?action=insertMulti", map[string]any{"FaceList": []any{face}})
+	return d.save(ctx, "AccessFace", map[string]any{"FaceList": []any{face}})
+}
+
+// save inclui; se já existir, atualiza por cima (nada é apagado do leitor).
+func (d intelbras) save(ctx context.Context, service string, body any) error {
+	_, err := d.c.json(ctx, "POST", "/cgi-bin/"+service+".cgi?action=insertMulti", body)
+	if err != nil {
+		if _, e := d.c.json(ctx, "POST", "/cgi-bin/"+service+".cgi?action=updateMulti", body); e == nil {
+			return nil
+		}
+	}
 	return err
 }
 
@@ -236,20 +239,28 @@ func (d *controlID) Upsert(ctx context.Context, id int64, name string, photo []b
 	if err := d.Test(ctx); err != nil {
 		return err
 	}
-	// apaga o cadastro antigo só para regravá-lo em seguida com a foto atual
-	if _, err := d.json(ctx, "POST", "/destroy_objects.fcgi?session="+d.session,
-		map[string]any{"object": "users", "where": map[string]any{"users": map[string]any{"id": id}}}); err != nil {
+	// atualiza o cadastro existente; a foto nova substitui a anterior sem apagar a pessoa
+	user, err := d.findUser(ctx, id)
+	if err != nil {
 		return err
 	}
-	create := func(object string, v map[string]any) error {
-		_, err := d.json(ctx, "POST", "/create_objects.fcgi?session="+d.session, map[string]any{"object": object, "values": []any{v}})
+	if user == nil {
+		err = d.create(ctx, "users", map[string]any{"id": id, "name": name, "registration": strconv.FormatInt(id, 10), "password": ""})
+	} else {
+		err = d.api(ctx, "modify_objects", map[string]any{"object": "users", "values": map[string]any{"name": name},
+			"where": map[string]any{"users": map[string]any{"id": id}}}, nil)
+	}
+	if err != nil {
 		return err
 	}
-	if err := create("users", map[string]any{"id": id, "name": name, "registration": strconv.FormatInt(id, 10), "password": ""}); err != nil {
+	groups, err := d.load(ctx, "user_groups", map[string]any{"where": map[string]any{"user_groups": map[string]any{"user_id": id}}})
+	if err != nil {
 		return err
 	}
-	if err := create("user_groups", map[string]any{"user_id": id, "group_id": 1}); err != nil {
-		return err
+	if len(groups) == 0 {
+		if err := d.create(ctx, "user_groups", map[string]any{"user_id": id, "group_id": 1}); err != nil {
+			return err
+		}
 	}
 	b, err := d.call(ctx, "POST", fmt.Sprintf("/user_set_image.fcgi?user_id=%d&timestamp=%d&match=0&session=%s", id, time.Now().Unix(), d.session), "application/octet-stream", photo)
 	if err != nil {
@@ -312,8 +323,27 @@ func (d hikvision) Upsert(ctx context.Context, id int64, name string, photo []by
 
 // ---- sincronização ----
 
+// faceKind descreve quem tem reconhecimento facial: moradores e funcionários.
+type faceKind struct {
+	table, sync, blocks, column string
+	base                        int64 // número do cadastro no leitor = base + id
+	label                       string
+}
+
+var (
+	residentFaces = faceKind{"residents", "sync_status", "access_blocks", "resident_id", faceIDBase, "morador"}
+	employeeFaces = faceKind{"employees", "employee_sync", "employee_blocks", "employee_id", employeeIDBase, "funcionário"}
+	faceKinds     = []faceKind{residentFaces, employeeFaces}
+)
+
 func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
-	rows, err := a.pool().Query(ctx, "SELECT id,name,type,host,username,password,active FROM devices WHERE active ORDER BY id")
+	// desativados entram só se houver bloqueio pendente para eles
+	query := "SELECT id,name,type,host,username,password,active FROM devices d WHERE active"
+	for _, k := range faceKinds {
+		query += ` OR EXISTS(SELECT 1 FROM ` + k.sync + ` s JOIN ` + k.table + ` p ON p.id=s.` + k.column + ` WHERE s.device_id=d.id AND NOT s.ok
+		  AND (NOT p.active OR EXISTS(SELECT 1 FROM ` + k.blocks + ` b WHERE b.` + k.column + `=p.id AND b.device_id=d.id)))`
+	}
+	rows, err := a.pool().Query(ctx, query+" ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -332,17 +362,17 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
-// syncOne atualiza um morador em um leitor e registra o resultado. Desativado, bloqueado
+// syncOne atualiza uma pessoa em um leitor e registra o resultado. Desativado, bloqueado
 // ou sem foto perde o acesso, mas nada é apagado do leitor.
-func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
+func (a *App) syncOne(ctx context.Context, d Device, k faceKind, id int64) error {
 	ctx = context.WithoutCancel(ctx) // fechar o navegador não interrompe um bloqueio
 	lock := a.deviceLock(d.ID)
 	lock.Lock()
 	defer lock.Unlock()
 	var name, photo string
 	var active, blocked bool
-	if err := a.pool().QueryRow(ctx, `SELECT name,photo,active,
-	  EXISTS(SELECT 1 FROM access_blocks WHERE resident_id=$1 AND device_id=$2) FROM residents WHERE id=$1`, id, d.ID).Scan(&name, &photo, &active, &blocked); err != nil {
+	if err := a.pool().QueryRow(ctx, "SELECT name,coalesce(photo,''),active,EXISTS(SELECT 1 FROM "+k.blocks+" WHERE "+k.column+"=$1 AND device_id=$2) FROM "+k.table+" WHERE id=$1",
+		id, d.ID).Scan(&name, &photo, &active, &blocked); err != nil {
 		return err
 	}
 	drv, err := driverFor(d)
@@ -350,8 +380,11 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 		return err
 	}
 	allowed := active && !blocked
+	if allowed && !d.Active {
+		return nil // aparelho desativado só recebe bloqueios
+	}
 	var had bool
-	if err := a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sync_status WHERE resident_id=$1 AND device_id=$2)", id, d.ID).Scan(&had); err != nil {
+	if err := a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+k.sync+" WHERE "+k.column+"=$1 AND device_id=$2)", id, d.ID).Scan(&had); err != nil {
 		return err
 	}
 	msg := "sincronizado"
@@ -359,20 +392,19 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	case allowed && photo != "":
 		var raw []byte
 		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
-			err = drv.Upsert(ctx, faceIDBase+id, name, raw)
+			err = drv.Upsert(ctx, k.base+id, name, raw)
 		}
 	default:
-		if !had && (!blocked || photo == "") {
+		if !had && active && !blocked {
 			return nil
 		}
 		msg = "bloqueado"
-		err = drv.Block(ctx, faceIDBase+id, name)
+		err = drv.Block(ctx, k.base+id, name)
 	}
 	if err != nil {
 		msg = err.Error()
 	}
-	if _, e := a.pool().Exec(ctx, `INSERT INTO sync_status(resident_id,device_id,ok,message) VALUES($1,$2,$3,$4)
-	  ON CONFLICT (resident_id,device_id) DO UPDATE SET ok=$3,message=$4,updated_at=now()`, id, d.ID, err == nil, msg); e != nil {
+	if _, e := a.pool().Exec(ctx, "INSERT INTO "+k.sync+"("+k.column+",device_id,ok,message) VALUES($1,$2,$3,$4) ON CONFLICT ("+k.column+",device_id) DO UPDATE SET ok=$3,message=$4,updated_at=now()", id, d.ID, err == nil, msg); e != nil {
 		return e
 	}
 	return err
@@ -397,47 +429,53 @@ func inParallel(devs []Device, fn func(Device) []string) []string {
 	return warnings
 }
 
-func (a *App) syncResident(ctx context.Context, id int64) []string {
+func (a *App) syncPerson(ctx context.Context, k faceKind, id int64) []string {
 	devs, err := a.faceDevices(context.WithoutCancel(ctx))
 	if err != nil {
 		return []string{err.Error()}
 	}
 	return inParallel(devs, func(d Device) []string {
-		if err := a.syncOne(ctx, d, id); err != nil {
+		if err := a.syncOne(ctx, d, k, id); err != nil {
 			return []string{d.Name + ": " + err.Error()}
 		}
 		return nil
 	})
 }
 
-// blockOnDevices bloqueia o morador em todos os leitores onde foi gravado (antes da exclusão).
-func (a *App) blockOnDevices(ctx context.Context, id int64) []string {
+// blockOnDevices bloqueia a pessoa antes da exclusão: em todos os leitores ativos, mesmo sem
+// registro de envio (leitor recadastrado), e nos desativados onde ele foi gravado.
+func (a *App) blockOnDevices(ctx context.Context, k faceKind, id int64) []string {
 	ctx = context.WithoutCancel(ctx)
 	var name string
-	if err := a.pool().QueryRow(ctx, "SELECT name FROM residents WHERE id=$1", id).Scan(&name); err != nil {
+	if err := a.pool().QueryRow(ctx, "SELECT name FROM "+k.table+" WHERE id=$1", id).Scan(&name); err != nil {
 		return []string{err.Error()}
 	}
-	// inclui leitores desativados: a pessoa pode continuar gravada neles
-	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=$1`, id)
+	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM devices d
+	  WHERE d.type IN ('intelbras','controlid','hikvision') AND (d.active OR EXISTS(SELECT 1 FROM `+k.sync+` s WHERE s.`+k.column+`=$1 AND s.device_id=d.id))`, id)
 	if err != nil {
 		return []string{err.Error()}
 	}
 	var devs []Device
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password); err == nil {
-			d.openPassword()
-			devs = append(devs, d)
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password); err != nil {
+			rows.Close()
+			return []string{err.Error()}
 		}
+		d.openPassword()
+		devs = append(devs, d)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return []string{err.Error()}
+	}
 	var failed []string
 	for _, d := range devs {
 		lock := a.deviceLock(d.ID)
 		lock.Lock()
 		drv, err := driverFor(d)
 		if err == nil {
-			err = drv.Block(ctx, faceIDBase+id, name)
+			err = drv.Block(ctx, k.base+id, name)
 		}
 		lock.Unlock()
 		if err != nil {
@@ -460,27 +498,29 @@ func (a *App) retryFailed(ctx context.Context) {
 		return
 	}
 	for _, d := range devs {
-		rows, err := a.pool().Query(ctx, "SELECT resident_id FROM sync_status WHERE device_id=$1 AND NOT ok", d.ID)
-		if err != nil {
-			return
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
+		for _, k := range faceKinds {
+			rows, err := a.pool().Query(ctx, "SELECT "+k.column+" FROM "+k.sync+" WHERE device_id=$1 AND NOT ok", d.ID)
+			if err != nil {
+				return
 			}
-		}
-		rows.Close()
-		if len(ids) == 0 {
-			continue
-		}
-		if drv, err := driverFor(d); err != nil || drv.Test(ctx) != nil {
-			continue // ainda sem comunicação
-		}
-		for _, id := range ids {
-			if err := a.syncOne(ctx, d, id); err != nil {
-				log.Println("reenvio para", d.Name, err)
+			var ids []int64
+			for rows.Next() {
+				var id int64
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+			if len(ids) == 0 {
+				continue
+			}
+			if drv, err := driverFor(d); err != nil || drv.Test(ctx) != nil {
+				continue // ainda sem comunicação
+			}
+			for _, id := range ids {
+				if err := a.syncOne(ctx, d, k, id); err != nil {
+					log.Println("reenvio para", d.Name, err)
+				}
 			}
 		}
 	}

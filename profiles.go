@@ -14,6 +14,8 @@ import (
 
 const adminRole = "admin"
 
+var builtinNames = map[string]string{adminRole: "Administrador", "supervisor": "Supervisor", "porteiro": "Porteiro"}
+
 // permissões que podem ser dadas a um perfil
 const (
 	permResidents     = "moradores"
@@ -138,10 +140,13 @@ func (a *App) saveProfile(w http.ResponseWriter, r *http.Request, u User) error 
 		return err
 	}
 	name := strings.TrimSpace(in.Name)
+	key := r.PathValue("key")
+	if fixed := builtinNames[key]; fixed != "" {
+		name = fixed // perfis padrão: só as permissões podem mudar
+	}
 	if name == "" || len([]rune(name)) > 40 {
 		return bad("Informe o nome do perfil (até 40 letras).")
 	}
-	key := r.PathValue("key")
 	if key == adminRole {
 		return bad("O perfil Administrador tem sempre acesso total.")
 	}

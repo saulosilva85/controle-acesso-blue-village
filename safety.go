@@ -36,16 +36,22 @@ func (a *App) deviceLock(id int64) *sync.Mutex {
 // Se o envio for interrompido (queda, desligamento), a rotina de reenvio conclui depois.
 // Aparelhos desativados são atualizados por completo ao serem reativados (queueAll).
 func markResident(ctx context.Context, tx pgx.Tx, id int64) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO sync_status(resident_id,device_id,ok,message)
-	  SELECT r.id,d.id,FALSE,'pendente' FROM residents r CROSS JOIN devices d
-	  WHERE r.id=$1 AND d.type IN ('intelbras','controlid','hikvision')
-	    AND (d.active OR EXISTS(SELECT 1 FROM sync_status s WHERE s.resident_id=r.id AND s.device_id=d.id)) AND (r.photo<>''
-	    OR EXISTS(SELECT 1 FROM access_blocks b WHERE b.resident_id=r.id AND b.device_id=d.id)
-	    OR EXISTS(SELECT 1 FROM sync_status s WHERE s.resident_id=r.id AND s.device_id=d.id))
-	  ON CONFLICT (resident_id,device_id) DO UPDATE SET ok=FALSE,message='pendente'`, id); err != nil {
+	if err := markFace(ctx, tx, residentFaces, id); err != nil {
 		return err
 	}
 	return markVehicles(ctx, tx, "v.resident_id=$1", id)
+}
+
+func markFace(ctx context.Context, tx pgx.Tx, k faceKind, id int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO `+k.sync+`(`+k.column+`,device_id,ok,message)
+	  SELECT p.id,d.id,FALSE,'pendente' FROM `+k.table+` p CROSS JOIN devices d
+	  WHERE p.id=$1 AND d.type IN ('intelbras','controlid','hikvision')
+	    AND (d.active OR EXISTS(SELECT 1 FROM `+k.sync+` s WHERE s.`+k.column+`=p.id AND s.device_id=d.id)) AND (coalesce(p.photo,'')<>''
+	    OR NOT p.active
+	    OR EXISTS(SELECT 1 FROM `+k.blocks+` b WHERE b.`+k.column+`=p.id AND b.device_id=d.id)
+	    OR EXISTS(SELECT 1 FROM `+k.sync+` s WHERE s.`+k.column+`=p.id AND s.device_id=d.id))
+	  ON CONFLICT (`+k.column+`,device_id) DO UPDATE SET ok=FALSE,message='pendente'`, id)
+	return err
 }
 
 func markVehicles(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
@@ -58,17 +64,24 @@ func markVehicles(ctx context.Context, tx pgx.Tx, where string, args ...any) err
 
 // queueAll marca todos os cadastros para reenvio aos aparelhos ativos.
 func queueAll(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, "SELECT id FROM residents")
-	if err != nil {
-		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := markResident(ctx, tx, id); err != nil {
+	for _, k := range faceKinds {
+		rows, err := tx.Query(ctx, "SELECT id FROM "+k.table)
+		if err != nil {
 			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if k == residentFaces {
+				err = markResident(ctx, tx, id)
+			} else {
+				err = markFace(ctx, tx, k, id)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -109,16 +122,20 @@ func openLog() (*os.File, error) {
 // ---- consistência após restaurar um backup ----
 
 type enrolled struct {
-	device  Device
-	id      int64
-	vehicle bool
-	name    string
+	device Device
+	id     int64
+	table  string // residents, employees ou vehicles
+	name   string
 }
 
 // enrolledNow lista o que está gravado nos aparelhos antes da restauração.
 func (a *App) enrolledNow(ctx context.Context) (out []enrolled, err error) {
-	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.resident_id,FALSE,r.name FROM sync_status s JOIN devices d ON d.id=s.device_id JOIN residents r ON r.id=s.resident_id
-	  UNION ALL SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.vehicle_id,TRUE,'' FROM vehicle_sync s JOIN devices d ON d.id=s.device_id`)
+	query := `SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.vehicle_id,'vehicles','' FROM vehicle_sync s JOIN devices d ON d.id=s.device_id`
+	for _, k := range faceKinds {
+		query += ` UNION ALL SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.` + k.column + `,'` + k.table + `',p.name
+		  FROM ` + k.sync + ` s JOIN devices d ON d.id=s.device_id JOIN ` + k.table + ` p ON p.id=s.` + k.column
+	}
+	rows, err := a.pool().Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +143,7 @@ func (a *App) enrolledNow(ctx context.Context) (out []enrolled, err error) {
 	for rows.Next() {
 		var e enrolled
 		d := &e.device
-		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &e.id, &e.vehicle, &e.name); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &e.id, &e.table, &e.name); err != nil {
 			return nil, err
 		}
 		d.openPassword()
@@ -140,20 +157,25 @@ func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error
 	warnings := []string{}
 	unreachable := map[int64]bool{}
 	for _, e := range before {
-		table := "residents"
-		if e.vehicle {
-			table = "vehicles"
+		sync, column, base, kind := "vehicle_sync", "vehicle_id", int64(vehicleIDBase), "veículo"
+		for _, k := range faceKinds {
+			if k.table == e.table {
+				sync, column, base, kind = k.sync, k.column, k.base, k.label
+			}
 		}
 		var exists bool
-		if err := a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+" WHERE id=$1)", e.id).Scan(&exists); err != nil {
+		if err := a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+e.table+" WHERE id=$1) AND EXISTS(SELECT 1 FROM devices WHERE id=$2)", e.id, e.device.ID).Scan(&exists); err != nil {
 			return nil, err
 		}
-		if exists {
+		if exists { // continua gravado no aparelho: reenvia a situação do backup (inclusive bloqueio)
+			if _, err := a.pool().Exec(ctx, "INSERT INTO "+sync+"("+column+",device_id,ok,message) VALUES($1,$2,FALSE,'pendente') ON CONFLICT DO NOTHING", e.id, e.device.ID); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		var err error
 		if !unreachable[e.device.ID] {
-			if e.vehicle {
+			if e.table == "vehicles" {
 				var c *controlID
 				if c, err = openAntenna(ctx, e.device); err == nil {
 					err = c.blockVehicle(ctx, e.id, "")
@@ -161,17 +183,13 @@ func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error
 			} else {
 				var drv FaceDriver
 				if drv, err = driverFor(e.device); err == nil {
-					err = drv.Block(ctx, faceIDBase+e.id, e.name)
+					err = drv.Block(ctx, base+e.id, e.name)
 				}
 			}
 			unreachable[e.device.ID] = err != nil
 		}
 		if unreachable[e.device.ID] {
-			kind, number := "morador", faceIDBase+e.id
-			if e.vehicle {
-				kind, number = "veículo", vehicleIDBase+e.id
-			}
-			warnings = append(warnings, e.device.Name+": bloqueie no aparelho o "+kind+" número "+strconv.FormatInt(number, 10))
+			warnings = append(warnings, e.device.Name+": bloqueie no aparelho o "+kind+" número "+strconv.FormatInt(base+e.id, 10))
 		}
 	}
 	tx, err := a.pool().Begin(ctx)

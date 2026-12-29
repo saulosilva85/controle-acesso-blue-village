@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"log"
 	"regexp"
 	"strconv"
@@ -19,7 +20,10 @@ const uhfType = "controlid_uhf"
 
 // Numeração reservada, para não colidir com quem já está gravado direto nos aparelhos.
 const (
-	faceIDBase    int64 = 900_000_000
+	faceIDBase     int64 = 900_000_000
+	employeeIDBase int64 = 700_000_000
+	// usuário da antena, sem acesso, que guarda as tags trocadas
+	parkedTagsID  int64 = 800_000_000
 	vehicleIDBase int64 = 800_000_000
 )
 
@@ -161,12 +165,32 @@ func sameValue(object string, stored, v any) bool {
 	return fmt.Sprint(stored) == v
 }
 
-func (d *controlID) destroyByID(ctx context.Context, object string, id int64) error {
-	return d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{"id": id}}}, nil)
+// moveTag passa a tag já gravada para outro usuário da antena, sem apagá-la.
+func (d *controlID) moveTag(ctx context.Context, object string, id, uid int64) error {
+	return d.api(ctx, "modify_objects", map[string]any{"object": object, "values": map[string]any{"user_id": uid},
+		"where": map[string]any{object: map[string]any{"id": id}}}, nil)
 }
 
-// setTag deixa o usuário da antena com a tag do cadastro. Só há remoção quando o número
-// muda: a tag antiga não pode continuar valendo, nem impedir a nova.
+// park guarda uma tag trocada em um usuário sem nenhuma regra de acesso: ela continua
+// gravada na antena, mas não abre o portão.
+func (d *controlID) park(ctx context.Context, object string, id int64) error {
+	holder, err := d.findUser(ctx, parkedTagsID)
+	if err != nil {
+		return err
+	}
+	if holder == nil {
+		if err := d.create(ctx, "users", map[string]any{"id": parkedTagsID, "name": "Tags sem acesso", "registration": "BV0", "password": ""}); err != nil {
+			return err
+		}
+	}
+	if err := d.revoke(ctx, parkedTagsID); err != nil {
+		return err
+	}
+	return d.moveTag(ctx, object, id, parkedTagsID)
+}
+
+// setTag deixa o usuário da antena com a tag do cadastro. Nenhuma tag é apagada: a que
+// foi trocada vai para o usuário sem acesso e a reaproveitada muda de dono.
 func (d *controlID) setTag(ctx context.Context, uid int64, object string, v any) error {
 	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
 	if err != nil {
@@ -183,19 +207,20 @@ func (d *controlID) setTag(ctx context.Context, uid int64, object string, v any)
 			continue
 		}
 		// tag de um cadastro do sistema já sem acesso (excluído ou trocado): passa para o novo
-		if owner >= vehicleIDBase && owner < faceIDBase {
+		if owner >= parkedTagsID && owner < faceIDBase {
 			rules, err := d.load(ctx, "user_access_rules", map[string]any{"where": map[string]any{"user_access_rules": map[string]any{"user_id": owner}}})
 			if err != nil {
 				return err
 			}
 			if len(rules) == 0 {
-				if err := d.destroyByID(ctx, object, num(u["id"])); err != nil {
+				if err := d.moveTag(ctx, object, num(u["id"]), uid); err != nil {
 					return err
 				}
+				found = true
 				continue
 			}
 		}
-		return fmt.Errorf("esta tag já está gravada na antena no usuário %d; apague esse cadastro antigo na antena", owner)
+		return fmt.Errorf("esta tag já está gravada na antena no usuário %d; altere esse cadastro antigo na antena", owner)
 	}
 	if !found {
 		if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
@@ -211,7 +236,7 @@ func (d *controlID) setTag(ctx context.Context, uid int64, object string, v any)
 			if other == object && sameValue(object, h["value"], v) {
 				continue
 			}
-			if err := d.destroyByID(ctx, other, num(h["id"])); err != nil {
+			if err := d.park(ctx, other, num(h["id"])); err != nil {
 				return err
 			}
 		}
@@ -228,15 +253,16 @@ func (d *controlID) findUser(ctx context.Context, uid int64) (map[string]any, er
 }
 
 func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string) error {
+	uid := vehicleIDBase + vid
 	object, v, err := antennaValue(code)
 	if err != nil {
-		return err
+		// a tag nova não pode ser gravada: a anterior não pode continuar abrindo o portão
+		return errors.Join(err, d.revoke(ctx, uid))
 	}
 	rule, err := d.accessRule(ctx)
 	if err != nil {
 		return err
 	}
-	uid := vehicleIDBase + vid
 	user, err := d.findUser(ctx, uid)
 	if err != nil {
 		return err
@@ -251,7 +277,7 @@ func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string
 		return err
 	}
 	if err := d.setTag(ctx, uid, object, v); err != nil {
-		return err
+		return errors.Join(err, d.revoke(ctx, uid))
 	}
 	links, err := d.load(ctx, "user_access_rules", map[string]any{"where": map[string]any{"user_access_rules": map[string]any{"user_id": uid}}})
 	if err != nil {
@@ -285,7 +311,9 @@ func (d *controlID) blockVehicle(ctx context.Context, vid int64, code string) er
 // ---- sincronização de veículos ----
 
 func (a *App) uhfDevices(ctx context.Context) ([]Device, error) {
-	rows, err := a.pool().Query(ctx, "SELECT id,name,type,host,username,password,active FROM devices WHERE active AND type=$1 ORDER BY id", uhfType)
+	rows, err := a.pool().Query(ctx, `SELECT id,name,type,host,username,password,active FROM devices d WHERE type=$1 AND (active OR EXISTS(
+	  SELECT 1 FROM vehicle_sync s JOIN vehicles v ON v.id=s.vehicle_id JOIN residents r ON r.id=v.resident_id
+	  WHERE s.device_id=d.id AND NOT s.ok AND NOT (v.active AND r.active))) ORDER BY id`, uhfType)
 	if err != nil {
 		return nil, err
 	}
@@ -325,6 +353,9 @@ func (a *App) syncVehicle(ctx context.Context, d Device, vid int64) error {
 	if err := a.pool().QueryRow(ctx, `SELECT r.name,v.plate,coalesce(v.antenna_code,''),v.tag,v.active AND r.active
 	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.id=$1`, vid).Scan(&name, &plate, &code, &tag, &allowed); err != nil {
 		return err
+	}
+	if allowed && !d.Active {
+		return nil // antena desativada só recebe bloqueios
 	}
 	if code == "" {
 		code = antennaCode(tag)
@@ -370,19 +401,26 @@ func (a *App) blockVehicles(ctx context.Context, ids ...int64) []string {
 	ctx = context.WithoutCancel(ctx)
 	var failed []string
 	for _, id := range ids {
-		rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM vehicle_sync s JOIN devices d ON d.id=s.device_id WHERE s.vehicle_id=$1`, id)
+		// todas as antenas ativas, mesmo sem registro de envio, e as desativadas onde foi gravado
+		rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password,d.active FROM devices d
+		  WHERE d.type='controlid_uhf' AND (d.active OR EXISTS(SELECT 1 FROM vehicle_sync s WHERE s.vehicle_id=$1 AND s.device_id=d.id))`, id)
 		if err != nil {
 			return []string{err.Error()}
 		}
 		var devs []Device
 		for rows.Next() {
 			var d Device
-			if rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password) == nil {
-				d.openPassword()
-				devs = append(devs, d)
+			if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &d.Active); err != nil {
+				rows.Close()
+				return []string{err.Error()}
 			}
+			d.openPassword()
+			devs = append(devs, d)
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return []string{err.Error()}
+		}
 		for _, d := range devs {
 			if err := a.syncVehicle(ctx, d, id); err != nil {
 				failed = append(failed, d.Name+" ("+err.Error()+")")
@@ -392,19 +430,12 @@ func (a *App) blockVehicles(ctx context.Context, ids ...int64) []string {
 	return failed
 }
 
-func (a *App) vehicleIDs(ctx context.Context, sql string, args ...any) (ids []int64) {
+func (a *App) vehicleIDs(ctx context.Context, sql string, args ...any) ([]int64, error) {
 	rows, err := a.pool().Query(ctx, sql, args...)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	return ids
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 func (a *App) retryVehicles(ctx context.Context) {
@@ -413,8 +444,8 @@ func (a *App) retryVehicles(ctx context.Context) {
 		return
 	}
 	for _, d := range devs {
-		ids := a.vehicleIDs(ctx, "SELECT vehicle_id FROM vehicle_sync WHERE device_id=$1 AND NOT ok", d.ID)
-		if len(ids) == 0 {
+		ids, err := a.vehicleIDs(ctx, "SELECT vehicle_id FROM vehicle_sync WHERE device_id=$1 AND NOT ok", d.ID)
+		if err != nil || len(ids) == 0 {
 			continue
 		}
 		if _, err := openAntenna(ctx, d); err != nil {

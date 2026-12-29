@@ -3,9 +3,9 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.23.0**
+Versão atual: **1.24.0**
 
-> **Situação (28/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
+> **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
 > condomínio (os testes automáticos usam aparelhos simulados). Siga o [roteiro de testes](#roteiro-de-testes)
 > e use em paralelo com o controle atual antes de depender dele.
@@ -18,7 +18,7 @@ Versão atual: **1.23.0**
 - **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
 - **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
-- **Funcionários:** usuários do sistema e [perfis de acesso](#perfis).
+- **Funcionários:** usuários do sistema, com reconhecimento facial, locais liberados e [perfis de acesso](#perfis).
 - **Equipamentos** (só administrador): leitores faciais, antenas, endereços de rede e integração.
 - **Backup** (só administrador): baixar, restaurar e agendar um backup diário.
 - **Logs** (só administrador): entradas, saídas e tentativas sem sucesso, cadastros, alterações, exclusões,
@@ -135,7 +135,8 @@ e logs. Quem não é administrador só cadastra funcionários em um perfil com m
 Por isso, se o Porteiro receber uma permissão que o Supervisor não tem, o Supervisor deixa de cadastrar
 porteiros.
 
-- Excluir um perfil só é possível se nenhum funcionário o usar. Os três perfis padrão não são excluídos.
+- Excluir um perfil só é possível se nenhum funcionário o usar. Os três perfis padrão não são excluídos
+  nem mudam de nome.
 - Um perfil que cadastra veículos, mas não consulta moradores, vê apenas nome, bloco e apartamento deles.
 - O usuário `admin` não pode ser excluído nem renomeado, e ninguém exclui o próprio usuário.
 
@@ -172,17 +173,22 @@ Zeros à esquerda e separadores do número da tag são ignorados.
 
 - **Bloquear em um local:** no cadastro do morador, desmarque o leitor (ex.: Academia).
 - **Bloquear tudo:** desmarque "Cadastro ativo". Vale para as faciais e para os veículos dele.
-- **Motivo:** ao desativar um morador ou veículo é obrigatório informar o motivo. A lista mostra o motivo, a
+- **Funcionários:** o cadastro tem foto, consentimento (LGPD) e locais liberados, como o de morador.
+  Desativar tira o acesso ao sistema e às portas.
+- **Motivo:** ao desativar um morador, veículo ou funcionário é obrigatório informar o motivo. A lista mostra o motivo, a
   data e quem desativou.
 - **O sistema não apaga pessoas nem tags dos aparelhos**, nem ao excluir o cadastro: tira só o acesso.
   Na Hikvision e na Intelbras a validade do cadastro passa para uma data passada (confira a data e a hora do
   aparelho); na Control iD o cadastro sai dos grupos e regras de acesso.
 - Para eliminar de fato a foto ou a tag (por exemplo, a pedido do titular, pela LGPD), apague no próprio
-  aparelho. O número do cadastro na facial começa em 900000000 e na antena em 800000000.
-- Trocar o número da tag de um veículo substitui a tag antiga na antena.
+  aparelho. O número do cadastro na facial começa em 900000000 (moradores) ou 700000000 (funcionários)
+  e, na antena, em 800000000.
+- Ao trocar o número da tag de um veículo, a antiga continua gravada na antena, sem acesso, no usuário
+  **Tags sem acesso**. Se o número for cadastrado de novo, ela passa para o novo veículo.
+- Enviar uma foto nova substitui a anterior no leitor; a pessoa não é apagada.
 - **Aparelho sem comunicação:** a alteração fica pendente e é reenviada a cada minuto.
 - **Aparelho desativado no sistema:** é atualizado quando for reativado.
-- **Exclusão:** só é concluída depois que o acesso é bloqueado nos aparelhos.
+- **Exclusão:** só é concluída depois que o acesso é bloqueado em todos os aparelhos ativos.
 - **Leitor novo:** nasce liberado para todos. Faça os bloqueios antes de sincronizar.
 - **Excluir um equipamento** não apaga o que está gravado nele. Desative os cadastros antes.
 
@@ -198,12 +204,12 @@ Pessoas e tags cadastradas diretamente no aparelho, fora do sistema, não são r
   quando ele voltar; se falhar, há nova tentativa a cada 10 minutos, e o erro aparece na mesma tela.
   Use um disco local, pendrive ou HD externo; unidades de rede mapeadas não são alcançadas pelo serviço.
 - Guarde também cópias fora do servidor.
-- O arquivo `.zip` inclui moradores com fotos, veículos, funcionários, perfis, equipamentos, bloqueios,
+- O arquivo `.zip` inclui moradores com fotos, veículos, funcionários com fotos, perfis, equipamentos, bloqueios,
   histórico de acessos e logs.
 - **Não inclui** a configuração do banco, a chave de criptografia nem o certificado.
 - Antes de cada restauração o sistema guarda uma cópia do estado atual em
   `C:\ProgramData\BlueVillage\backups`.
-- A restauração substitui os dados (os logs são somados) e pede que todos entrem novamente. Se aparecer um aviso sobre algum aparelho, apague nele o
+- A restauração substitui os dados (os logs são somados) e pede que todos entrem novamente. Se aparecer um aviso sobre algum aparelho, bloqueie nele o
   cadastro indicado.
 - O arquivo contém dados pessoais e biométricos: guarde em local de acesso restrito.
 

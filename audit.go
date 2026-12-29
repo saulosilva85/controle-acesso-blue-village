@@ -43,7 +43,7 @@ const (
 	  ||coalesce(', bloqueado em: '||(SELECT string_agg(d.name, ', ' ORDER BY d.name) FROM access_blocks b JOIN devices d ON d.id=b.device_id WHERE b.resident_id=r.id),'')
 	  FROM residents r WHERE r.id=$1`
 	vehicleLabel  = `SELECT plate||' '||model||', tag '||tag||CASE WHEN active THEN '' ELSE ', INATIVO'||coalesce(' (motivo: '||inactive_reason||')','') END FROM vehicles WHERE id=$1`
-	employeeLabel = `SELECT e.name||' ('||e.username||'), perfil '||coalesce(p.name,e.role)||CASE WHEN e.active THEN '' ELSE ', INATIVO' END
+	employeeLabel = `SELECT e.name||' ('||e.username||'), perfil '||coalesce(p.name,e.role)||CASE WHEN e.active THEN '' ELSE ', INATIVO'||coalesce(' (motivo: '||e.inactive_reason||')','') END
 	  FROM employees e LEFT JOIN profiles p ON p.key=e.role WHERE e.id=$1`
 	deviceLabel = `SELECT name||' ('||host||')'||CASE WHEN active THEN '' ELSE ', desativado' END FROM devices WHERE id=$1`
 )
