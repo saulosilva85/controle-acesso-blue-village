@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.28.0**
+Versão atual: **1.28.1**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -12,9 +12,10 @@ Versão atual: **1.28.0**
 
 ## Funcionalidades
 
-- **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão expira
-  após 12 horas sem uso. Com a tela da Portaria aberta ela conta como em uso: clique em **Sair**
-  ao deixar o computador.
+- **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão **não expira**
+  em nenhuma tela. Ela termina ao clicar em **Sair**, ao fechar a janela (o navegador pode mantê-la), ao
+  reiniciar o servidor, ao restaurar um backup ou quando o usuário é desativado ou tem a senha trocada por
+  outra pessoa. Clique em **Sair** ao deixar o computador ou na troca de turno.
 - **Portaria:** moradores e veículos ativos, leituras e negados do dia, [vagas e mapa de vagas](#portaria), tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
   [foto do morador](#portaria) e rolagem automática.
 - **Moradores:** cadastro com bloco, apartamento, foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.

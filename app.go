@@ -35,11 +35,6 @@ type User struct {
 	Permissions     []string `json:"permissions"`
 }
 
-type session struct {
-	userID  int64
-	expires time.Time
-}
-
 type App struct {
 	mu          sync.RWMutex // protege cfg e db
 	restore     sync.RWMutex // bloqueia requisições durante a restauração
@@ -48,7 +43,7 @@ type App struct {
 	ctx         context.Context
 	records     sync.Map // uma trava por pessoa: gravação não pode cruzar com exclusão
 	smu         sync.Mutex
-	sessions    map[string]session
+	sessions    map[string]int64
 	fails       map[string][]time.Time
 	unknown     []UnknownRead
 	lastRead    map[string]time.Time
@@ -59,7 +54,7 @@ type App struct {
 }
 
 func newApp(ctx context.Context, cfg Config) *App {
-	return &App{ctx: ctx, cfg: cfg, sessions: map[string]session{}, fails: map[string][]time.Time{}, lastRead: map[string]time.Time{}}
+	return &App{ctx: ctx, cfg: cfg, sessions: map[string]int64{}, fails: map[string][]time.Time{}, lastRead: map[string]time.Time{}}
 }
 
 func (a *App) pool() *pgxpool.Pool { a.mu.RLock(); defer a.mu.RUnlock(); return a.db }
@@ -149,19 +144,13 @@ func (a *App) currentUser(r *http.Request) (u User, err error) {
 		return u, denied
 	}
 	a.smu.Lock()
-	s, ok := a.sessions[c.Value]
-	if ok && time.Now().Before(s.expires) {
-		s.expires = time.Now().Add(12 * time.Hour)
-		a.sessions[c.Value] = s
-	} else {
-		ok = false
-	}
+	userID, ok := a.sessions[c.Value] // a sessão não expira; termina em Sair, na troca de senha ou ao reiniciar
 	a.smu.Unlock()
 	if !ok {
 		return u, denied
 	}
 	var hash string
-	err = a.pool().QueryRow(r.Context(), "SELECT id,name,username,role,password_hash FROM employees WHERE id=$1 AND active", s.userID).
+	err = a.pool().QueryRow(r.Context(), "SELECT id,name,username,role,password_hash FROM employees WHERE id=$1 AND active", userID).
 		Scan(&u.ID, &u.Name, &u.Username, &u.Role, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, denied
@@ -233,15 +222,10 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	token := randomHex(32)
 	a.smu.Lock()
-	a.sessions[token] = session{id, now.Add(12 * time.Hour)}
+	a.sessions[token] = id
 	delete(a.fails, account)
 	if n := len(a.fails[ip]); n > 0 {
 		a.fails[ip] = a.fails[ip][:n-1] // entrada correta não conta como erro
-	}
-	for t, old := range a.sessions { // descarta sessões vencidas
-		if now.After(old.expires) {
-			delete(a.sessions, t)
-		}
 	}
 	a.smu.Unlock()
 	a.audit(r.Context(), who(User{Name: name, Username: strings.ToLower(strings.TrimSpace(in.Username))}), "Entrou no sistema", from)
@@ -284,8 +268,8 @@ func (a *App) dropSessions(r *http.Request, userID int64) {
 	}
 	a.smu.Lock()
 	defer a.smu.Unlock()
-	for token, s := range a.sessions {
-		if s.userID == userID && token != keep {
+	for token, id := range a.sessions {
+		if id == userID && token != keep {
 			delete(a.sessions, token)
 		}
 	}

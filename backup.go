@@ -211,7 +211,7 @@ func (a *App) restoreBackup(w http.ResponseWriter, r *http.Request, u User) erro
 	}
 	// os números dos cadastros mudaram: nenhuma sessão antiga pode continuar valendo
 	a.smu.Lock()
-	a.sessions = map[string]session{}
+	a.sessions = map[string]int64{}
 	a.smu.Unlock()
 	if err := ensureAdmin(r.Context(), a.pool()); err != nil {
 		return err
