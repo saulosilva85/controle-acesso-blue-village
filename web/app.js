@@ -553,8 +553,9 @@ async function pageEmployees(el) {
   if (!admin) return;
 
   const editProfile = p => modal(p.key ? 'Editar perfil' : 'Novo perfil', [
-    field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40, readOnly: !!p.builtin }),
-    p.builtin && h('p', { className: 'muted' }, 'O nome deste perfil padrão não pode ser alterado.'),
+    // o nome dos perfis padrão é só texto: não há campo para clicar
+    p.builtin ? h('div', null, h('label', null, 'Nome do perfil'), h('p', null, h('b', null, p.name)))
+      : field('Nome do perfil', 'name', p.name, { required: true, maxLength: 40 }),
     h('p', { className: 'muted' }, 'Marque o que este perfil pode fazer. A tela da Portaria é liberada para todos. Excluir, Equipamentos, Backup e Logs são exclusivos do Administrador. Quem cadastra funcionários só alcança os perfis com menos permissões que o seu: se marcar aqui algo que o Supervisor não tem, ele deixa de cadastrar este perfil.'),
     permissions.map(x => check(x.label, 'perm_' + x.key, (p.permissions || []).includes(x.key))),
   ], async f => {
