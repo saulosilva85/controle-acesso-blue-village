@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.24.2**
+Versão atual: **1.24.3**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -118,6 +118,8 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
 5. Em cada cliente, use **Configurar servidor**, informe o IP novo e confira o código novo.
 
 ## Perfis
+
+Cada usuário vê CPF, telefone e foto apenas dos funcionários que o seu perfil pode cadastrar (e os próprios).
 
 Em **Funcionários → Perfis de acesso**, o administrador escolhe o que cada perfil pode fazer e pode criar
 perfis novos. A instalação começa assim:

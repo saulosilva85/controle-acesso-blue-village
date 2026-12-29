@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,13 +66,41 @@ type Employee struct {
 	Blocked *[]int64 `json:"blocked"`
 }
 
-func (a *App) listEmployees(w http.ResponseWriter, r *http.Request, _ User) error {
-	return a.queryJSON(w, r.Context(), `SELECT e.id,e.name,e.username,e.role,e.cpf,e.phone,e.active,coalesce(e.consent,FALSE) AS consent,coalesce(e.photo,'')<>'' AS has_photo,
+// visibleRoles são os perfis cujos dados pessoais o usuário pode ver: os que ele pode cadastrar.
+func (a *App) visibleRoles(ctx context.Context, u User) ([]string, error) {
+	rows, err := a.pool().Query(ctx, "SELECT key FROM profiles")
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, k := range keys {
+		_, perms, err := a.profile(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		if u.manages(k, perms) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func (a *App) listEmployees(w http.ResponseWriter, r *http.Request, u User) error {
+	roles, err := a.visibleRoles(r.Context(), u)
+	if err != nil {
+		return err
+	}
+	return a.queryJSON(w, r.Context(), `SELECT e.id,e.name,e.username,e.role,
+	  CASE WHEN e.role=ANY($1) OR e.id=$2 THEN e.cpf ELSE '' END AS cpf,CASE WHEN e.role=ANY($1) OR e.id=$2 THEN e.phone ELSE '' END AS phone,e.active,coalesce(e.consent,FALSE) AS consent,coalesce(e.photo,'')<>'' AS has_photo,
 	  coalesce(e.inactive_reason,'') AS inactive_reason,e.inactive_at,coalesce(e.inactive_by,'') AS inactive_by,
 	  (SELECT coalesce(json_agg(b.device_id),'[]') FROM employee_blocks b WHERE b.employee_id=e.id) AS blocked,
 	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM employee_sync s JOIN devices d ON d.id=s.device_id WHERE s.employee_id=e.id AND NOT s.ok) AS sync_error,
 	  (SELECT count(*) FROM employee_sync s WHERE s.employee_id=e.id AND s.ok AND s.message<>'bloqueado') AS synced
-	  FROM employees e ORDER BY e.name`)
+	  FROM employees e ORDER BY e.name`, roles, u.ID)
 }
 
 func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error {
@@ -83,6 +112,9 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 	a.records.Lock()
 	defer a.records.Unlock()
 	id := pathID(r)
+	if e.CPF = nonDigit.ReplaceAllString(e.CPF, ""); e.CPF != "" && len(e.CPF) != 11 {
+		return bad("O CPF deve ter 11 números.")
+	}
 	if e.Password == "blue@blue" {
 		return bad("Escolha uma senha diferente da senha padrão.")
 	}
@@ -318,10 +350,18 @@ func checkPhoto(photo string, keep, consent bool, who string) error {
 	return nil
 }
 
-func (a *App) employeePhoto(w http.ResponseWriter, r *http.Request, _ User) error {
-	var p string
-	if err := a.pool().QueryRow(r.Context(), "SELECT coalesce(photo,'') FROM employees WHERE id=$1", pathID(r)).Scan(&p); err != nil {
+func (a *App) employeePhoto(w http.ResponseWriter, r *http.Request, u User) error {
+	var p, role string
+	id := pathID(r)
+	if err := a.pool().QueryRow(r.Context(), "SELECT coalesce(photo,''),role FROM employees WHERE id=$1", id).Scan(&p, &role); err != nil {
 		return httpError{404, "Sem foto."}
+	}
+	roles, err := a.visibleRoles(r.Context(), u)
+	if err != nil {
+		return err
+	}
+	if id != u.ID && !slices.Contains(roles, role) {
+		return httpError{403, "Seu perfil não permite ver a foto deste funcionário."}
 	}
 	writeJSON(w, 200, map[string]string{"photo": p})
 	return nil

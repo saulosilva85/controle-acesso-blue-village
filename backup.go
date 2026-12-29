@@ -169,6 +169,11 @@ func (a *App) restoreData(ctx context.Context, data []byte) error {
 			}
 		}
 	}
+	for key, name := range builtinNames {
+		if _, err := tx.Exec(ctx, "UPDATE profiles SET name=$2 WHERE key=$1", key, name); err != nil {
+			return err
+		}
+	}
 	// restaurar não apaga os registros de atividades: os do backup são somados aos atuais
 	if f, err := z.Open("audit_log.json"); err == nil {
 		f.Close()

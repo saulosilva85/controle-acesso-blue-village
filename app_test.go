@@ -409,6 +409,22 @@ func TestSistema(t *testing.T) {
 		t.Fatalf("excluir só bloqueia: %v", gymCalls)
 	}
 
+	// LGPD: quem não cadastra um perfil não vê CPF, telefone nem foto dele
+	req("POST", "/api/employees", map[string]any{"name": "Chefe LGPD", "username": "chefe.lgpd", "password": "segredo1", "role": "supervisor", "active": true}, 200)
+	out = req("POST", "/api/employees", map[string]any{"name": "Gerente", "username": "gerente", "password": "segredo1", "role": "admin", "active": true,
+		"cpf": "123.456.789-01", "photo": base64.StdEncoding.EncodeToString(img.Bytes()), "consent": true}, 200)
+	var boss struct{ ID int64 }
+	json.Unmarshal(out, &boss)
+	req("POST", "/api/employees", map[string]any{"name": "X", "username": "x1", "password": "segredo1", "role": "porteiro", "cpf": "12", "active": true}, 400)
+	bossPhoto := fmt.Sprintf("/api/employees/%d/photo", boss.ID)
+	req("POST", "/api/login", map[string]string{"username": "chefe.lgpd", "password": "segredo1"}, 200)
+	if strings.Contains(string(req("GET", "/api/employees", nil, 200)), "12345678901") {
+		t.Fatal("o supervisor não deveria ver o CPF do administrador")
+	}
+	req("GET", bossPhoto, nil, 403)
+	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
+	req("GET", bossPhoto, nil, 200)
+
 	// excluir bloqueia mesmo sem registro de envio (leitor cadastrado de novo)
 	out = req("POST", "/api/residents", map[string]any{"name": "Sem Envio", "apartment": "3", "active": true}, 200)
 	var lone struct{ ID int64 }
