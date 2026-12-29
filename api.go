@@ -484,7 +484,7 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) err
 
 type Vehicle struct {
 	ResidentID int64  `json:"resident_id"`
-	Kind       string `json:"kind"` // "", "moto" ou "moto_vaga"
+	Kind       string `json:"kind"` // "" (carro) ou "moto"
 	Plate      string `json:"plate"`
 	Model      string `json:"model"`
 	Color      string `json:"color"`
@@ -516,7 +516,7 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 		return bad("Código da antena inválido.")
 	}
 	v.Plate, v.Tag, v.Model = normPlate(v.Plate), normTag(v.Tag), strings.TrimSpace(v.Model)
-	if v.Kind != "" && v.Kind != "moto" && v.Kind != "moto_vaga" {
+	if v.Kind != "" && v.Kind != "moto" {
 		return bad("Tipo de veículo inválido.")
 	}
 	switch {
