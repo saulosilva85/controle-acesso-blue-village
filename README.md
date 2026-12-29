@@ -15,9 +15,9 @@ Versão atual: **1.28.0**
 - **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão expira
   após 12 horas sem uso. Com a tela da Portaria aberta ela conta como em uso: clique em **Sair**
   ao deixar o computador.
-- **Portaria:** totais do dia, [vagas de garagem](#portaria), tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
+- **Portaria:** moradores e veículos ativos, leituras e negados do dia, [vagas e mapa de vagas](#portaria), tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
   [foto do morador](#portaria) e rolagem automática.
-- **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
+- **Moradores:** cadastro com bloco, apartamento, foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
 - **Veículos:** carro ou moto, com placa, modelo, cor e tag, vinculados a um morador.
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
 - **Funcionários:** usuários do sistema, com reconhecimento facial, locais liberados e [perfis de acesso](#perfis).
@@ -54,9 +54,11 @@ Mantenha a data e a hora dos computadores e aparelhos corretas.
 2. Execute `BlueVillage-Setup.exe` como administrador e escolha **Servidor**.
 3. No próprio servidor, abra o atalho **Blue Village - Controle de acesso** e
    informe os dados do PostgreSQL. O banco é criado automaticamente.
-4. Entre com o usuário `admin` e a senha `blue@blue` e **troque a senha**.
+4. Entre com o usuário `admin` e a **senha inicial**, informada pelo responsável pelo sistema (ela não é
+   publicada aqui), e **troque a senha** no primeiro acesso.
 
-A senha padrão só é aceita no próprio servidor. Pela rede, o acesso com ela é recusado.
+A senha inicial só é aceita no próprio servidor. Pela rede, o acesso com ela é recusado. Um aviso fica na tela
+enquanto o `admin` não a trocar.
 
 Para atender computadores clientes, defina um IP fixo e deixe a rede do Windows como **Privada** ou
 **Domínio** (em rede Pública o firewall bloqueia o acesso).
@@ -82,6 +84,9 @@ Não é preciso baixar o certificado manualmente. Para mudar o IP depois: menu I
 
 O banco de dados, a configuração e o certificado são mantidos. Ao atualizar de uma versão anterior à 1.21.0,
 porteiro e supervisor passam a ter as permissões iniciais da tabela em [Perfis](#perfis).
+
+Ao atualizar de uma versão anterior à 1.28.0, confira o **bloco e o apartamento** dos moradores já cadastrados
+(ver [mapa de vagas](#portaria)) e o **sentido** (entrada ou saída) de cada antena.
 
 ### Desinstalação
 
@@ -121,6 +126,11 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
 
 ## Portaria
 
+- **Vínculo com a vaga:** tag → veículo → morador → bloco e apartamento. O bloco (escolhido em uma lista) e o
+  apartamento ficam no cadastro do **morador**; se ele mudar de unidade, os veículos vão junto. Moradores do
+  mesmo apartamento dividem a mesma vaga.
+- **Quadros:** total de vagas, disponíveis e ocupadas. A contagem depende de uma antena de entrada e uma de
+  saída; sem as duas, o administrador vê um aviso.
 - **Mapa de vagas:** o botão **Mapa de vagas** mostra os blocos **Itacaré, Jurerê e Gunga**, com os
   apartamentos 01 a 08 (térreo) e 101 a 708. Carro **verde**: vaga disponível; **vermelho**: ocupada. É uma
   organização por bloco e andar, não a posição física na garagem. Só aparece para perfis que consultam
@@ -273,6 +283,8 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 3. Um morador com foto é reconhecido nas faciais liberadas.
 4. Bloqueado na academia, ele não entra lá, mas entra nas demais.
 5. A tag do carro abre o portão e a leitura aparece no histórico e na Portaria, com a foto do morador.
+   Ao sair, a vaga do apartamento fica verde no mapa; ao voltar, vermelha. Com carro e moto na mesma unidade,
+   ela só fica verde quando os dois saírem.
 6. Depois de desativar o carro e a pessoa, ambos **não** têm mais acesso.
 7. Bloqueie alguém com a facial desligada, religue e confirme que o bloqueio chegou.
 8. No cliente: conexão, login, webcam e "Salvar como" funcionam.
