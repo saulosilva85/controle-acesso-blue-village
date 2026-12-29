@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.26.0**
+Versão atual: **1.27.0**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -18,7 +18,7 @@ Versão atual: **1.26.0**
 - **Portaria:** totais do dia, [vagas de garagem](#portaria), tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
   [foto do morador](#portaria) e rolagem automática.
 - **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
-- **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
+- **Veículos:** carro ou moto, com placa, modelo, cor e tag, vinculados a um morador.
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
 - **Funcionários:** usuários do sistema, com reconhecimento facial, locais liberados e [perfis de acesso](#perfis).
 - **Equipamentos** (só administrador): leitores faciais, antenas, endereços de rede e integração.
@@ -125,6 +125,9 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
   unidade está dentro. A leitura liberada na antena de **saída** libera a vaga e, na de **entrada**, ocupa.
   - Em **Equipamentos**, informe em cada antena se ela é de entrada ou de saída.
   - Veículo cadastrado e ainda não lido conta como dentro. Unidade sem veículo conta como vaga disponível.
+  - No cadastro do veículo, informe **Carro**, **Moto na vaga do apartamento** ou **Moto em vaga de
+    moto**. A moto em vaga de moto não muda os quadros. A que divide a vaga mantém a vaga ocupada enquanto
+    estiver dentro, mesmo que o carro saia. As vagas de moto não são contadas.
   - Veículo ou morador desativado não conta. Se a antena deixar de ler um carro, a contagem se corrige na
     passagem seguinte.
 - A lista **Últimas leituras das antenas** rola sozinha: desce devagar, volta ao topo e pula para o topo

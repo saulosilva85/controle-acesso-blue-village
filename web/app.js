@@ -525,11 +525,12 @@ async function residentModal(r) {
 }
 
 // ---------- veículos ----------
+const vehicleKinds = [['', 'Carro'], ['moto', 'Moto na vaga do apartamento'], ['moto_vaga', 'Moto em vaga de moto']];
 async function pageVehicles(el) {
   await searchList(el, 'Buscar por placa, tag, modelo ou morador', can('veiculos_editar') && 'Novo veículo', () => vehicleModal({}), async q => {
     const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
-    return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
-      v.plate, v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
+    return table(['Placa', 'Tipo', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
+      v.plate, v.kind === 'moto' ? 'Moto (vaga do apto)' : v.kind === 'moto_vaga' ? 'Moto (vaga de moto)' : 'Carro', v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
       situation(v, 'Bloqueado'),
       h('div', null, can('veiculos_editar') && btn('Editar', () => vehicleModal(v), 'alt'), me.role === 'admin' && btn('Excluir', async () => {
         if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '? A tag continua gravada na antena, sem acesso.', 'Excluir')) return;
@@ -550,7 +551,8 @@ async function vehicleModal(v) {
   modal(v.id ? 'Editar veículo' : 'Novo veículo', [filter, sel,
     h('div', { className: 'grid' },
       field('Placa', 'plate', v.plate, { required: true, maxLength: 8, placeholder: 'ABC1D23' }),
-      field('Modelo do carro', 'model', v.model, { required: true }), field('Cor', 'color', v.color),
+      select('Tipo de veículo e vaga', 'kind', v.kind || '', vehicleKinds),
+      field('Modelo do veículo', 'model', v.model, { required: true }), field('Cor', 'color', v.color),
       field('Número da tag', 'tag', v.tag, { required: true, placeholder: 'Número no verso da tag' })),
     select('Leitura feita pela antena (recomendado)', 'antenna_code', v.antenna_code, [['', 'Calcular pelo número da tag'], ...reads]),
     h('p', { className: 'muted' }, 'Se o carro não for reconhecido: aproxime-o da antena, reabra este cadastro e escolha a leitura que aparecer na lista.'),

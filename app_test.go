@@ -333,6 +333,13 @@ func TestSistema(t *testing.T) {
 	if start.Spots != 192 || start.Occupied < 1 || start.Free != 192-start.Occupied || start.Ready {
 		t.Fatalf("vagas no início: %+v", start)
 	}
+	// moto em vaga de moto não ocupa a vaga do apartamento; a que divide a vaga ocupa
+	for kind, want := range map[string]int{"moto_vaga": 0, "moto": start.Occupied} {
+		app.pool().Exec(ctx, "UPDATE vehicles SET kind=$1 WHERE id=1", kind)
+		if now := spots(); now.Occupied != want {
+			t.Fatalf("vaga com %s: %+v", kind, now)
+		}
+	}
 	passage(5, "saida", 0)
 	if out := spots(); out.Occupied != start.Occupied-1 || out.Free != start.Free+1 {
 		t.Fatalf("saída deveria liberar a vaga: %+v %+v", start, out)

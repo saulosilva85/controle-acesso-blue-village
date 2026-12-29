@@ -484,6 +484,7 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) err
 
 type Vehicle struct {
 	ResidentID int64  `json:"resident_id"`
+	Kind       string `json:"kind"` // "", "moto" ou "moto_vaga"
 	Plate      string `json:"plate"`
 	Model      string `json:"model"`
 	Color      string `json:"color"`
@@ -495,7 +496,7 @@ type Vehicle struct {
 
 func (a *App) listVehicles(w http.ResponseWriter, r *http.Request, _ User) error {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	return a.queryJSON(w, r.Context(), `SELECT v.id,v.resident_id,v.plate,v.model,v.color,v.tag,v.active,coalesce(v.antenna_code,'') AS antenna_code,
+	return a.queryJSON(w, r.Context(), `SELECT v.id,v.resident_id,coalesce(v.kind,'') AS kind,v.plate,v.model,v.color,v.tag,v.active,coalesce(v.antenna_code,'') AS antenna_code,
 	  coalesce(v.inactive_reason,'') AS inactive_reason,v.inactive_at,coalesce(v.inactive_by,'') AS inactive_by,
 	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM vehicle_sync s JOIN devices d ON d.id=s.device_id WHERE s.vehicle_id=v.id AND NOT s.ok) AS sync_error,r.name AS resident,r.block,r.apartment
 	  FROM vehicles v JOIN residents r ON r.id=v.resident_id
@@ -515,13 +516,16 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 		return bad("Código da antena inválido.")
 	}
 	v.Plate, v.Tag, v.Model = normPlate(v.Plate), normTag(v.Tag), strings.TrimSpace(v.Model)
+	if v.Kind != "" && v.Kind != "moto" && v.Kind != "moto_vaga" {
+		return bad("Tipo de veículo inválido.")
+	}
 	switch {
 	case v.ResidentID == 0:
 		return bad("Selecione o morador.")
 	case !plateRe.MatchString(v.Plate):
 		return bad("Placa inválida. Use ABC1234 ou ABC1D23.")
 	case v.Model == "":
-		return bad("Informe o modelo do carro.")
+		return bad("Informe o modelo do veículo.")
 	case v.Tag == "":
 		return bad("Informe o número da tag.")
 	}
@@ -537,14 +541,14 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 	}
 	defer tx.Rollback(r.Context())
 	if id == 0 {
-		err = tx.QueryRow(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active,antenna_code) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
-			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna).Scan(&id)
+		err = tx.QueryRow(r.Context(), "INSERT INTO vehicles(resident_id,plate,model,color,tag,active,antenna_code,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+			v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna, v.Kind).Scan(&id)
 	} else {
 		// ao trocar a tag, o código lido da tag antiga não pode continuar liberando o portão
 		var tag pgconn.CommandTag
 		tag, err = tx.Exec(r.Context(), `UPDATE vehicles SET resident_id=$2,plate=$3,model=$4,color=$5,tag=$6,active=$7,
-		  antenna_code=CASE WHEN tag<>$6 AND coalesce(antenna_code,'')=$8 THEN '' ELSE $8 END WHERE id=$1`,
-			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna)
+		  antenna_code=CASE WHEN tag<>$6 AND coalesce(antenna_code,'')=$8 THEN '' ELSE $8 END,kind=$9 WHERE id=$1`,
+			id, v.ResidentID, v.Plate, v.Model, v.Color, v.Tag, v.Active, v.Antenna, v.Kind)
 		if err == nil && tag.RowsAffected() == 0 {
 			return httpError{404, "Veículo não encontrado."}
 		}

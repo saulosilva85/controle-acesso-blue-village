@@ -123,6 +123,8 @@ ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS moved_at TIMESTAMPTZ;
 -- antenas já cadastradas: o sentido vem do nome (só enquanto nunca foi informado)
 UPDATE devices SET direction=CASE WHEN name ILIKE '%entrada%' THEN 'entrada' WHEN name ILIKE '%saida%' OR name ILIKE '%saída%' THEN 'saida' ELSE '' END
   WHERE direction IS NULL AND type IN ('antena','controlid_uhf');
+-- vazio = carro; 'moto' divide a vaga do apartamento; 'moto_vaga' usa vaga de moto e não conta
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS kind TEXT;
 CREATE TABLE IF NOT EXISTS vehicle_sync (
   vehicle_id BIGINT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
