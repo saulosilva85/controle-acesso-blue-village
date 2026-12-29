@@ -61,7 +61,7 @@ function secretField(label, name, props) {
 // caixa "ativo" com o motivo, pedido quando a pessoa desmarca
 function activeFields(label, record) {
   const box = check(label, 'active', record.id ? record.active : true);
-  const reason = field('Motivo da desativação', 'inactive_reason', record.inactive_reason, { maxLength: 500, placeholder: 'Ex.: Morador vendeu o apartamento' });
+  const reason = field('Informe o motivo da desativação', 'inactive_reason', record.inactive_reason, { maxLength: 500 });
   const toggle = () => {
     const off = !box.querySelector('input').checked;
     reason.classList.toggle('hidden', !off);
