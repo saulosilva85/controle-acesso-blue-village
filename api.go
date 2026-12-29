@@ -227,7 +227,7 @@ func (a *App) listResidents(w http.ResponseWriter, r *http.Request, u User) erro
 	  (SELECT string_agg(d.name, ', ' ORDER BY d.name) FROM access_blocks b JOIN devices d ON d.id=b.device_id WHERE b.resident_id=r.id) AS blocked_names,
 	  (SELECT count(*) FROM vehicles v WHERE v.resident_id=r.id) AS vehicles,
 	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=r.id AND NOT s.ok) AS sync_error,
-	  (SELECT count(*) FROM sync_status s WHERE s.resident_id=r.id AND s.ok) AS synced
+	  (SELECT count(*) FROM sync_status s WHERE s.resident_id=r.id AND s.ok AND s.message<>'bloqueado') AS synced
 	  FROM residents r
 	  WHERE $1='' OR r.name ILIKE '%'||$1||'%' OR r.cpf ILIKE '%'||$1||'%' OR r.apartment ILIKE $1 OR r.block ILIKE $1
 	  ORDER BY r.name LIMIT 1000`, strings.TrimSpace(r.URL.Query().Get("q")))

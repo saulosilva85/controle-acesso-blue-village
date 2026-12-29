@@ -241,8 +241,8 @@ func TestSistema(t *testing.T) {
 	}
 	gymOnline = true
 	app.retryFailed(ctx)
-	if !gymSaw("AccessUser.cgi?removeMulti") || gymSaw("insertMulti") {
-		t.Fatalf("academia deveria apenas remover: %v", gymCalls)
+	if !gymSaw("AccessUser.cgi?updateMulti") || gymSaw("removeMulti") || gymSaw("insertMulti") {
+		t.Fatalf("academia deveria apenas bloquear, sem apagar: %v", gymCalls)
 	}
 	list := string(req("GET", "/api/residents", nil, 200))
 	if !strings.Contains(list, `"blocked_names":"Academia"`) {
@@ -296,10 +296,14 @@ func TestSistema(t *testing.T) {
 	if !strings.Contains(string(req("GET", "/api/summary", nil, 200)), "C:777") {
 		t.Fatal("tag desconhecida deveria aparecer na portaria")
 	}
-	// veículo bloqueado sai da antena; o cadastro antigo dela permanece
+	// veículo desativado perde o acesso, mas a tag continua gravada na antena
 	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123456", "active": false}, 200)
-	if ant.count("cards") != vehicles-1 {
-		t.Fatal("bloqueio não removeu a tag")
+	if ant.count("cards") != vehicles || ant.count("users") != vehicles+1 || ant.count("user_access_rules") != vehicles-1 {
+		t.Fatalf("o bloqueio deveria tirar só o acesso: %v", ant.objects)
+	}
+	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123457", "active": false}, 200)
+	if ant.count("cards") != vehicles || ant.count("user_access_rules") != vehicles-1 {
+		t.Fatalf("troca da tag de veículo desativado: %v", ant.objects)
 	}
 	req("DELETE", "/api/residents/1", nil, 200)
 	if ant.count("cards") != 0 || ant.count("users") != 1 {
@@ -325,10 +329,14 @@ func TestSistema(t *testing.T) {
 	gymOnline = true
 	gymMu.Unlock()
 	app.retryFailed(ctx)
-	if !gymSaw("AccessUser.cgi?removeMulti") || gymSaw("insertMulti") {
-		t.Fatalf("o reenvio deveria remover: %v", gymCalls)
+	// o reenvio bloqueia; apagar do leitor só quando o administrador excluir de novo
+	if !gymSaw("AccessUser.cgi?updateMulti") || gymSaw("removeMulti") || gymSaw("insertMulti") {
+		t.Fatalf("o reenvio deveria bloquear: %v", gymCalls)
 	}
 	req("DELETE", fmt.Sprintf("/api/residents/%d", created.ID), nil, 200)
+	if !gymSaw("AccessUser.cgi?removeMulti") {
+		t.Fatal("a exclusão deveria apagar do leitor")
+	}
 
 	// restaurar um backup remove dos aparelhos quem não existia nele
 	old := req("GET", "/api/backup", nil, 200)

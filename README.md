@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.21.1**
+Versão atual: **1.22.0**
 
 > **Situação (28/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -157,7 +157,7 @@ importadas para o histórico.
 ### Antenas de tag veicular
 
 - **Control iD iDUHF / iDUHF Lite** (a antena abre o portão sozinha): cadastre com IP, usuário e senha.
-  O sistema grava os veículos liberados, retira os bloqueados e importa as leituras para o histórico.
+  O sistema grava os veículos liberados, tira o acesso dos desativados e importa as leituras para o histórico.
 - **Antena genérica TCP** que envia o número da tag em texto, uma por linha: cadastre como `IP:porta`.
   O sistema apenas registra a leitura; não aciona o portão.
 - **Controladora ou outro software:** `POST /api/integracao/acesso` com o token mostrado em Equipamentos.
@@ -172,6 +172,10 @@ Zeros à esquerda e separadores do número da tag são ignorados.
 
 - **Bloquear em um local:** no cadastro do morador, desmarque o leitor (ex.: Academia).
 - **Bloquear tudo:** desmarque "Cadastro ativo". Vale para as faciais e para os veículos dele.
+- **Desativar ou bloquear não apaga:** a foto continua no leitor e a tag continua na antena, só sem acesso.
+  Na Hikvision e na Intelbras a validade do cadastro passa para uma data passada (confira a data e a hora do
+  aparelho); na Control iD o cadastro sai dos grupos e regras de acesso.
+- **Apagam do aparelho:** excluir o cadastro, ou remover a foto do morador.
 - **Aparelho sem comunicação:** a alteração fica pendente e é reenviada a cada minuto.
 - **Aparelho desativado no sistema:** é atualizado quando for reativado.
 - **Exclusão:** só é concluída depois que o acesso é retirado dos aparelhos.

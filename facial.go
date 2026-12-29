@@ -51,6 +51,8 @@ type FaceDriver interface {
 	Test(ctx context.Context) error
 	// Upsert cria/atualiza a pessoa e sua foto (JPEG) no leitor.
 	Upsert(ctx context.Context, id int64, name string, photo []byte) error
+	// Block impede o acesso sem apagar a pessoa nem a foto; não falha se ela não existir.
+	Block(ctx context.Context, id int64, name string) error
 	// Remove apaga a pessoa; não deve falhar se ela já não existir.
 	Remove(ctx context.Context, id int64) error
 }
@@ -164,6 +166,20 @@ func (d intelbras) Remove(ctx context.Context, id int64) error {
 	return err
 }
 
+// Block encerra a validade do cadastro no passado.
+func (d intelbras) Block(ctx context.Context, id int64, name string) error {
+	uid := strconv.FormatInt(id, 10)
+	user := map[string]any{"UserID": uid, "UserName": name, "UserType": 0, "Authority": 2, "Doors": []int{0}, "TimeSections": []int{255},
+		"ValidFrom": "2000-01-01 00:00:00", "ValidTo": "2000-01-02 00:00:00"}
+	_, err := d.c.json(ctx, "POST", "/cgi-bin/AccessUser.cgi?action=updateMulti", map[string]any{"UserList": []any{user}})
+	if err != nil { // quem não está no leitor não precisa ser bloqueado
+		if b, e := d.c.call(ctx, "GET", "/cgi-bin/AccessUser.cgi?action=list&UserIDList%5B0%5D="+uid, "", nil); e == nil && !bytes.Contains(b, []byte(uid)) {
+			return nil
+		}
+	}
+	return err
+}
+
 func (d intelbras) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
 	if err := d.Test(ctx); err != nil {
 		return err
@@ -213,6 +229,24 @@ func (d *controlID) Remove(ctx context.Context, id int64) error {
 	return d.destroy(ctx, id)
 }
 
+// Block tira a pessoa dos grupos e regras de acesso; o cadastro e a foto ficam.
+func (d *controlID) Block(ctx context.Context, id int64, _ string) error {
+	if err := d.Test(ctx); err != nil {
+		return err
+	}
+	return d.revoke(ctx, id)
+}
+
+func (d *controlID) revoke(ctx context.Context, uid int64) error {
+	for _, object := range []string{"user_groups", "user_access_rules"} {
+		if _, err := d.json(ctx, "POST", "/destroy_objects.fcgi?session="+d.session,
+			map[string]any{"object": object, "where": map[string]any{object: map[string]any{"user_id": uid}}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *controlID) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
 	if err := d.Remove(ctx, id); err != nil {
 		return err
@@ -252,6 +286,19 @@ func (d hikvision) Test(ctx context.Context) error {
 func (d hikvision) Remove(ctx context.Context, id int64) error {
 	_, err := d.c.json(ctx, "PUT", "/ISAPI/AccessControl/UserInfo/Delete?format=json",
 		map[string]any{"UserInfoDelCond": map[string]any{"EmployeeNoList": []any{map[string]string{"employeeNo": strconv.FormatInt(id, 10)}}}})
+	return err
+}
+
+// Block encerra a validade no passado. (Valid.enable=false significaria "sem prazo".)
+func (d hikvision) Block(ctx context.Context, id int64, name string) error {
+	_, err := d.c.json(ctx, "PUT", "/ISAPI/AccessControl/UserInfo/Modify?format=json", map[string]any{"UserInfo": map[string]any{
+		"employeeNo": strconv.FormatInt(id, 10), "name": name, "userType": "normal", "doorRight": "1",
+		"RightPlan": []any{map[string]any{"doorNo": 1, "planTemplateNo": "1"}},
+		"Valid":     map[string]any{"enable": true, "beginTime": "2000-01-01T00:00:00", "endTime": "2000-01-02T00:00:00"},
+	}})
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "notexist") {
+		return nil // não está no leitor
+	}
 	return err
 }
 
@@ -301,7 +348,8 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
-// syncOne envia ou remove um morador em um leitor e registra o resultado.
+// syncOne atualiza um morador em um leitor e registra o resultado. Desativado ou
+// bloqueado perde o acesso mas continua gravado; só sai quem ficou sem foto ou foi excluído.
 func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	ctx = context.WithoutCancel(ctx) // fechar o navegador não interrompe um bloqueio
 	lock := a.deviceLock(d.ID)
@@ -317,26 +365,33 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	if err != nil {
 		return err
 	}
-	enrolled := active && photo != "" && !blocked
-	if enrolled {
+	allowed := active && !blocked
+	var had bool
+	if err := a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sync_status WHERE resident_id=$1 AND device_id=$2)", id, d.ID).Scan(&had); err != nil {
+		return err
+	}
+	msg := "sincronizado"
+	switch {
+	case photo == "": // sem foto (ex.: consentimento retirado): apaga do leitor
+		if !had {
+			return nil
+		}
+		if err = drv.Remove(ctx, faceIDBase+id); err == nil {
+			_, err = a.pool().Exec(ctx, "DELETE FROM sync_status WHERE resident_id=$1 AND device_id=$2", id, d.ID)
+			return err
+		}
+	case allowed:
 		var raw []byte
 		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
 			err = drv.Upsert(ctx, faceIDBase+id, name, raw)
 		}
-	} else {
-		var had bool
-		_ = a.pool().QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sync_status WHERE resident_id=$1 AND device_id=$2)", id, d.ID).Scan(&had)
-		// bloqueado: remove mesmo sem registro de envio anterior
+	default:
 		if !had && !blocked {
 			return nil
 		}
-		err = drv.Remove(ctx, faceIDBase+id)
+		msg = "bloqueado"
+		err = drv.Block(ctx, faceIDBase+id, name)
 	}
-	if err == nil && !enrolled {
-		_, err = a.pool().Exec(ctx, "DELETE FROM sync_status WHERE resident_id=$1 AND device_id=$2", id, d.ID)
-		return err
-	}
-	msg := "sincronizado"
 	if err != nil {
 		msg = err.Error()
 	}

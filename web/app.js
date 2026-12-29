@@ -202,6 +202,8 @@ const pages = {
   equipamentos: ['Equipamentos', pageDevices, 'admin'], backup: ['Backup', pageBackup, 'admin'],
   logs: ['Logs', pageLogs, 'admin'],
 };
+// situação em verde (ativo) ou vermelho
+const status = (active, off = 'Inativo') => h('span', { className: active ? 'ok' : 'no' }, active ? 'Ativo' : off);
 // o administrador pode tudo; os demais, o que o perfil permitir
 const can = p => me.role === 'admin' || me.permissions.includes(p);
 let seq = 0;
@@ -385,7 +387,7 @@ async function pageResidents(el) {
       r.blocked_names ? h('span', { className: 'no' }, 'Bloqueado: ' + r.blocked_names) : 'Todos',
       !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
         h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
-      r.active ? 'Ativo' : h('span', { className: 'no' }, 'Inativo'),
+      status(r.active),
       h('div', null, can('moradores_editar') && btn('Editar', () => residentModal(r), 'alt'), can('veiculos_editar') && btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
         me.role === 'admin' && btn('Excluir', async () => {
           if (!await confirmBox('Excluir morador', 'Excluir ' + r.name + ' e os veículos vinculados? Esta ação não pode ser desfeita.', 'Excluir')) return;
@@ -458,7 +460,7 @@ async function pageVehicles(el) {
     const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
     return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
       v.plate, v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
-      v.active ? 'Ativo' : h('span', { className: 'no' }, 'Bloqueado'),
+      status(v.active, 'Bloqueado'),
       h('div', null, can('veiculos_editar') && btn('Editar', () => vehicleModal(v), 'alt'), me.role === 'admin' && btn('Excluir', async () => {
         if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '?', 'Excluir')) return;
         try { await api('DELETE', 'vehicles/' + v.id); } finally { render(); }
@@ -505,7 +507,7 @@ async function pageEmployees(el) {
     check('Ativo', 'active', e.id ? e.active : true),
   ], async f => { await api(e.id ? 'PUT' : 'POST', 'employees' + (e.id ? '/' + e.id : ''), f); toast('Funcionário salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, roles.length > 0 && btn('Novo funcionário', () => edit({}))),
-    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, e.active ? 'Ativo' : 'Inativo',
+    table(['Nome', 'Usuário', 'Perfil', 'Telefone', 'Situação', ''], l.map(e => [e.name, e.username, profileName(e.role), e.phone, status(e.active),
       h('div', null, roles.some(r => r[0] === e.role) && btn('Editar', () => edit(e), 'alt'),
         admin && e.id !== me.id && e.username !== 'admin' && btn('Excluir', async () => {
           if (!await confirmBox('Excluir funcionário', 'Excluir ' + e.name + ' (usuário ' + e.username + ')? Ele perderá o acesso ao sistema.', 'Excluir')) return;
@@ -544,7 +546,7 @@ async function pageDevices(el) {
   ], async f => { await api(d.id ? 'PUT' : 'POST', 'devices' + (d.id ? '/' + d.id : ''), f); toast('Equipamento salvo.'); setTimeout(render, 0); });
   el.append(h('div', { className: 'bar' }, admin && btn('Novo equipamento', () => edit({})),
     btn('Exportar fotos e planilha (outros leitores)', () => saveFile('/api/export/faces', 'faces-bluevillage.zip'), 'alt')),
-    table(['Nome', 'Tipo', 'Endereço', 'Situação', ''], l.map(d => [d.name, (deviceTypes.find(t => t[0] === d.type) || [0, d.type])[1], d.host, d.active ? 'Ativo' : 'Inativo',
+    table(['Nome', 'Tipo', 'Endereço', 'Situação', ''], l.map(d => [d.name, (deviceTypes.find(t => t[0] === d.type) || [0, d.type])[1], d.host, status(d.active),
       h('div', null,
         btn('Testar', async () => { await api('POST', 'devices/' + d.id + '/test'); toast('Comunicação OK.'); }, 'alt'),
         d.type !== 'antena' && btn(d.type === 'controlid_uhf' ? 'Sincronizar veículos' : 'Sincronizar moradores', async () => {

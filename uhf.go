@@ -27,6 +27,22 @@ const accessGranted = 7 // código de "acesso concedido" da Access API
 
 var areaCodeRe = regexp.MustCompile(`^\s*(\d{1,5})\s*,\s*(\d{1,10})\s*$`)
 
+// antennaValue separa o objeto e o valor de um código "C:" ou "U:".
+func antennaValue(code string) (object string, value any, err error) {
+	kind, text, ok := strings.Cut(code, ":")
+	if !ok {
+		return "", nil, errors.New("tag sem código para a antena: use uma leitura da própria antena")
+	}
+	if kind != "C" {
+		return "uhf_tags", text, nil
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return "", nil, errors.New("código da tag inválido")
+	}
+	return "cards", n, nil
+}
+
 // antennaCode define o que gravar na antena. Formatos: "C:<número>" (modo Standard,
 // objeto cards) ou "U:<hex>" (modo Extended, objeto uhf_tags).
 func antennaCode(typed string) string {
@@ -153,17 +169,9 @@ func (d *controlID) removeVehicle(ctx context.Context, vid int64) error {
 }
 
 func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string) error {
-	kind, value, ok := strings.Cut(code, ":")
-	if !ok {
-		return errors.New("tag sem código para a antena: use uma leitura da própria antena")
-	}
-	object, v := "uhf_tags", any(value)
-	if kind == "C" {
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return errors.New("código da tag inválido")
-		}
-		object, v = "cards", n
+	object, v, err := antennaValue(code)
+	if err != nil {
+		return err
 	}
 	rule, err := d.accessRule(ctx)
 	if err != nil {
@@ -188,6 +196,45 @@ func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string
 		return err
 	}
 	return d.create(ctx, "user_access_rules", map[string]any{"user_id": uid, "access_rule_id": rule})
+}
+
+// blockVehicle tira o acesso do veículo sem apagar o cadastro nem a tag da antena.
+func (d *controlID) blockVehicle(ctx context.Context, vid int64, code string) error {
+	uid := vehicleIDBase + vid
+	if err := d.revoke(ctx, uid); err != nil {
+		return err
+	}
+	users, err := d.load(ctx, "users", map[string]any{"where": map[string]any{"users": map[string]any{"id": uid}}})
+	if err != nil || len(users) == 0 {
+		return err // nunca foi gravado: não há o que manter
+	}
+	// se o número da tag mudou no cadastro, a antena passa a guardar o novo
+	object, v, err := antennaValue(code)
+	if err != nil {
+		return nil // sem código novo: mantém o que está na antena
+	}
+	have, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"user_id": uid}}})
+	if err != nil {
+		return err
+	}
+	for _, h := range have {
+		if fmt.Sprint(h["value"]) == fmt.Sprint(v) || (object == "cards" && num(h["value"]) == v) {
+			return nil
+		}
+	}
+	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
+	if err != nil || len(used) > 0 {
+		return err
+	}
+	if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
+		return err
+	}
+	for _, h := range have {
+		if err := d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{"id": num(h["id"])}}}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- sincronização de veículos ----
@@ -222,8 +269,8 @@ func openAntenna(ctx context.Context, d Device) (*controlID, error) {
 	return c, c.Test(ctx)
 }
 
-// syncVehicle grava o veículo liberado na antena ou o remove se estiver bloqueado.
-// Com remove=true, apaga independentemente da situação (usado antes de excluir).
+// syncVehicle grava o veículo liberado na antena; desativado perde o acesso, mas a tag fica.
+// Com remove=true, apaga o cadastro da antena (usado antes de excluir).
 func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool) error {
 	ctx = context.WithoutCancel(ctx)
 	lock := a.deviceLock(d.ID)
@@ -238,13 +285,15 @@ func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool)
 	if code == "" {
 		code = antennaCode(tag)
 	}
-	allowed = allowed && !remove
 	c, err := openAntenna(ctx, d)
 	if err == nil {
-		if allowed {
-			err = c.putVehicle(ctx, vid, plate+" "+name, code)
-		} else {
+		switch {
+		case remove:
 			err = c.removeVehicle(ctx, vid)
+		case allowed:
+			err = c.putVehicle(ctx, vid, plate+" "+name, code)
+		default:
+			err = c.blockVehicle(ctx, vid, code)
 		}
 	}
 	msg := "sincronizado"
