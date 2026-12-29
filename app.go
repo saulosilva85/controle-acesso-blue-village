@@ -46,7 +46,7 @@ type App struct {
 	cfg         Config
 	db          *pgxpool.Pool
 	ctx         context.Context
-	records     sync.Mutex // gravações e exclusões de moradores e veículos
+	records     sync.Map // uma trava por pessoa: gravação não pode cruzar com exclusão
 	smu         sync.Mutex
 	sessions    map[string]session
 	fails       map[string][]time.Time

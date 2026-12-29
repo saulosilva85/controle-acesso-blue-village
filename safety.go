@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -201,4 +202,30 @@ func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error
 		return nil, err
 	}
 	return warnings, tx.Commit(ctx)
+}
+
+// lockRecords trava as pessoas envolvidas, sempre na mesma ordem. Um aparelho lento
+// atrasa só quem está sendo gravado, não os demais cadastros.
+func (a *App) lockRecords(kind string, ids ...int64) (unlock func()) {
+	slices.Sort(ids)
+	var held []*sync.Mutex
+	for _, id := range slices.Compact(ids) {
+		if id == 0 {
+			continue
+		}
+		m, _ := a.records.LoadOrStore(kind+strconv.FormatInt(id, 10), &sync.Mutex{})
+		m.(*sync.Mutex).Lock()
+		held = append(held, m.(*sync.Mutex))
+	}
+	return func() {
+		for _, m := range held {
+			m.Unlock()
+		}
+	}
+}
+
+// vehicleOwner é o morador atual do veículo (0 se não existir).
+func (a *App) vehicleOwner(ctx context.Context, id int64) (owner int64) {
+	_ = a.pool().QueryRow(ctx, "SELECT resident_id FROM vehicles WHERE id=$1", id).Scan(&owner)
+	return owner
 }

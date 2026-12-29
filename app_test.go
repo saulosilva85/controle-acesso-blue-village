@@ -297,6 +297,20 @@ func TestSistema(t *testing.T) {
 	if !strings.Contains(history, "Antena Entrada") || !strings.Contains(history, "C:777") || strings.Contains(history, `"C:5"`) {
 		t.Fatalf("leituras da antena: %s", history)
 	}
+	// a leitura de um veículo cadastrado traz o morador, para a foto aparecer na portaria
+	if !strings.Contains(history, `"resident_id":1`) {
+		t.Fatalf("leitura sem o morador: %s", history)
+	}
+	// leitura acumulada na antena entra com o horário em que aconteceu (relógio da antena: 100000)
+	ant.add("access_logs", map[string]any{"id": 4.0, "event": 7.0, "user_id": 0.0, "card_value": 888.0, "time": 92800.0})
+	if err := app.pollAntenna(ctx, devs[0]); err != nil {
+		t.Fatal(err)
+	}
+	var age float64
+	app.pool().QueryRow(ctx, "SELECT extract(epoch FROM now()-at) FROM events WHERE credential='C:888'").Scan(&age)
+	if age < 7190 || age > 7260 {
+		t.Fatalf("horário da leitura acumulada: %v s atrás", age)
+	}
 	if !strings.Contains(string(req("GET", "/api/summary", nil, 200)), "C:777") {
 		t.Fatal("tag desconhecida deveria aparecer na portaria")
 	}

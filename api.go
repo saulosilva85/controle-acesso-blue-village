@@ -96,7 +96,8 @@ func (a *App) listEmployees(w http.ResponseWriter, r *http.Request, u User) erro
 	}
 	return a.queryJSON(w, r.Context(), `SELECT e.id,e.name,e.username,e.role,
 	  CASE WHEN e.role=ANY($1) OR e.id=$2 THEN e.cpf ELSE '' END AS cpf,CASE WHEN e.role=ANY($1) OR e.id=$2 THEN e.phone ELSE '' END AS phone,e.active,coalesce(e.consent,FALSE) AS consent,coalesce(e.photo,'')<>'' AS has_photo,
-	  coalesce(e.inactive_reason,'') AS inactive_reason,e.inactive_at,coalesce(e.inactive_by,'') AS inactive_by,
+	  CASE WHEN e.role=ANY($1) OR e.id=$2 THEN coalesce(e.inactive_reason,'') ELSE '' END AS inactive_reason,
+	  CASE WHEN e.role=ANY($1) OR e.id=$2 THEN e.inactive_at END AS inactive_at,CASE WHEN e.role=ANY($1) OR e.id=$2 THEN coalesce(e.inactive_by,'') ELSE '' END AS inactive_by,
 	  (SELECT coalesce(json_agg(b.device_id),'[]') FROM employee_blocks b WHERE b.employee_id=e.id) AS blocked,
 	  (SELECT string_agg(d.name||': '||s.message, '; ') FROM employee_sync s JOIN devices d ON d.id=s.device_id WHERE s.employee_id=e.id AND NOT s.ok) AS sync_error,
 	  (SELECT count(*) FROM employee_sync s WHERE s.employee_id=e.id AND s.ok AND s.message<>'bloqueado') AS synced
@@ -109,9 +110,8 @@ func (a *App) saveEmployee(w http.ResponseWriter, r *http.Request, u User) error
 		return err
 	}
 	e.Name, e.Username = strings.TrimSpace(e.Name), strings.ToLower(strings.TrimSpace(e.Username))
-	a.records.Lock()
-	defer a.records.Unlock()
 	id := pathID(r)
+	defer a.lockRecords("e", id)()
 	if e.CPF = nonDigit.ReplaceAllString(e.CPF, ""); e.CPF != "" && len(e.CPF) != 11 {
 		return bad("O CPF deve ter 11 números.")
 	}
@@ -238,8 +238,7 @@ func (a *App) deleteEmployee(w http.ResponseWriter, r *http.Request, u User) err
 		return bad("O usuário admin do sistema não pode ser excluído.")
 	}
 	removed := a.label(r.Context(), employeeLabel, id)
-	a.records.Lock()
-	defer a.records.Unlock()
+	defer a.lockRecords("e", id)()
 	// desativa antes: perde o acesso ao sistema e nenhum reenvio grava a pessoa de novo
 	if _, err := a.pool().Exec(r.Context(), "UPDATE employees SET active=FALSE,inactive_reason=coalesce(inactive_reason,'Exclusão pendente'),inactive_at=coalesce(inactive_at,now()) WHERE id=$1", id); err != nil {
 		return err
@@ -250,7 +249,7 @@ func (a *App) deleteEmployee(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	if failed := a.blockOnDevices(r.Context(), employeeFaces, id); len(failed) > 0 {
 		a.audit(r.Context(), who(u), "Desativou funcionário (exclusão pendente nos aparelhos)", removed)
-		return httpError{409, "O funcionário foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
+		return httpError{409, "O funcionário foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível. Se o aparelho foi retirado de vez, exclua-o em Equipamentos."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM employees WHERE id=$1", id); err != nil {
 		return err
@@ -383,9 +382,8 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error
 	if err := checkReason(m.Active, &m.Reason); err != nil {
 		return err
 	}
-	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
-	defer a.records.Unlock()
 	id := pathID(r)
+	defer a.lockRecords("r", id)()
 	isNew := id == 0
 	keepPhoto := m.Photo == "keep"
 	if keepPhoto {
@@ -449,9 +447,8 @@ func (a *App) saveResident(w http.ResponseWriter, r *http.Request, u User) error
 }
 
 func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) error {
-	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
-	defer a.records.Unlock()
 	id := pathID(r)
+	defer a.lockRecords("r", id)()
 	removed := a.label(r.Context(), residentLabel, id)
 	// desativa antes: nenhum reenvio em andamento pode gravar a pessoa de novo
 	if tag, err := a.pool().Exec(r.Context(), "UPDATE residents SET active=FALSE,inactive_reason=coalesce(inactive_reason,'Exclusão pendente'),inactive_at=coalesce(inactive_at,now()) WHERE id=$1", id); err != nil {
@@ -473,7 +470,7 @@ func (a *App) deleteResident(w http.ResponseWriter, r *http.Request, u User) err
 	failed := a.blockVehicles(r.Context(), vehicles...)
 	if failed = append(failed, a.blockOnDevices(r.Context(), residentFaces, id)...); len(failed) > 0 {
 		a.audit(r.Context(), who(u), "Desativou morador (exclusão pendente nos aparelhos)", removed)
-		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível."}
+		return httpError{409, "O morador foi DESATIVADO, mas não excluído, pois não foi possível bloquear o acesso em: " + strings.Join(failed, "; ") + ". Tente excluir novamente quando o equipamento estiver acessível. Se o aparelho foi retirado de vez, exclua-o em Equipamentos."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM residents WHERE id=$1", id); err != nil {
 		return err
@@ -531,9 +528,8 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 	if err := checkReason(v.Active, &v.Reason); err != nil {
 		return err
 	}
-	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
-	defer a.records.Unlock()
 	id := pathID(r)
+	defer a.lockRecords("r", v.ResidentID, a.vehicleOwner(r.Context(), id))()
 	isNew := id == 0
 	tx, err := a.pool().Begin(r.Context())
 	if err != nil {
@@ -572,9 +568,8 @@ func (a *App) saveVehicle(w http.ResponseWriter, r *http.Request, u User) error 
 }
 
 func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) error {
-	a.records.Lock() // uma gravação não pode reativar quem está sendo excluído
-	defer a.records.Unlock()
 	id := pathID(r)
+	defer a.lockRecords("r", a.vehicleOwner(r.Context(), id))()
 	removed := a.label(r.Context(), vehicleLabel, id)
 	if tag, err := a.pool().Exec(r.Context(), "UPDATE vehicles SET active=FALSE,inactive_reason=coalesce(inactive_reason,'Exclusão pendente'),inactive_at=coalesce(inactive_at,now()) WHERE id=$1", id); err != nil {
 		return err
@@ -586,7 +581,7 @@ func (a *App) deleteVehicle(w http.ResponseWriter, r *http.Request, u User) erro
 	}
 	if failed := a.blockVehicles(r.Context(), id); len(failed) > 0 {
 		a.audit(r.Context(), who(u), "Bloqueou veículo (exclusão pendente na antena)", removed)
-		return httpError{409, "O veículo foi BLOQUEADO no sistema, mas não excluído, pois não foi possível bloqueá-lo em: " + strings.Join(failed, "; ") + ". Ele ainda pode abrir o portão. Tente novamente quando a antena estiver acessível."}
+		return httpError{409, "O veículo foi BLOQUEADO no sistema, mas não excluído, pois não foi possível bloqueá-lo em: " + strings.Join(failed, "; ") + ". Ele ainda pode abrir o portão. Tente novamente quando a antena estiver acessível. Se ela foi retirada de vez, exclua-a em Equipamentos."}
 	}
 	if _, err := a.pool().Exec(r.Context(), "DELETE FROM vehicles WHERE id=$1", id); err != nil {
 		return err
@@ -609,8 +604,9 @@ func (a *App) listEvents(w http.ResponseWriter, r *http.Request, u User) error {
 			return bad("Data inválida.")
 		}
 	}
-	return a.queryJSON(w, r.Context(), `SELECT id,at,source,credential,allowed,description FROM events
-	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT $2`, day, limit)
+	// o vínculo com o morador (e a foto) só vai para quem pode consultar moradores
+	return a.queryJSON(w, r.Context(), `SELECT id,at,source,credential,allowed,description,CASE WHEN $3 THEN resident_id END AS resident_id FROM events
+	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT $2`, day, limit, u.can(permResidents))
 }
 
 func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {

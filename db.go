@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS events (
   description TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_at ON events (at DESC);
+-- morador do veículo lido, para a portaria mostrar a foto dele
+ALTER TABLE events ADD COLUMN IF NOT EXISTS resident_id BIGINT REFERENCES residents(id) ON DELETE SET NULL;
 CREATE TABLE IF NOT EXISTS audit_log (
   id BIGSERIAL PRIMARY KEY,
   at TIMESTAMPTZ NOT NULL DEFAULT now(),

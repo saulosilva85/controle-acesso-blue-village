@@ -540,7 +540,13 @@ func (a *App) runRetries(ctx context.Context) {
 // exportFaces gera fotos + planilha para importar em leitores sem integração direta.
 func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, u User) error {
 	a.audit(r.Context(), who(u), "Exportou fotos e planilha", "")
-	rows, err := a.pool().Query(r.Context(), "SELECT id,name,cpf,block,apartment,photo FROM residents WHERE active AND photo<>'' ORDER BY id")
+	rows, err := a.pool().Query(r.Context(), `SELECT r.id,'morador',r.name,r.cpf,r.block,r.apartment,r.photo,
+	  coalesce((SELECT string_agg(d.name, ', ' ORDER BY d.name) FROM access_blocks b JOIN devices d ON d.id=b.device_id WHERE b.resident_id=r.id),'')
+	  FROM residents r WHERE r.active AND r.photo<>''
+	  UNION ALL SELECT e.id+$1,'funcionário',e.name,e.cpf,'','',e.photo,
+	  coalesce((SELECT string_agg(d.name, ', ' ORDER BY d.name) FROM employee_blocks b JOIN devices d ON d.id=b.device_id WHERE b.employee_id=e.id),'')
+	  FROM employees e WHERE e.active AND coalesce(e.photo,'')<>''
+	  ORDER BY 1`, employeeIDBase)
 	if err != nil {
 		return err
 	}
@@ -550,7 +556,7 @@ func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, u User) error 
 	sheet.WriteString("\ufeff")
 	cw := csv.NewWriter(&sheet)
 	cw.Comma = ';'
-	_ = cw.Write([]string{"id", "nome", "cpf", "bloco", "apartamento", "foto"})
+	_ = cw.Write([]string{"id", "tipo", "nome", "cpf", "bloco", "apartamento", "foto", "bloqueado_em"})
 	safe := func(s string) string { // evita fórmulas ao abrir no Excel
 		if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
 			return "'" + s
@@ -559,8 +565,8 @@ func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, u User) error 
 	}
 	for rows.Next() {
 		var id int64
-		var name, cpf, block, apt, photo string
-		if err := rows.Scan(&id, &name, &cpf, &block, &apt, &photo); err != nil {
+		var kind, name, cpf, block, apt, photo, blocked string
+		if err := rows.Scan(&id, &kind, &name, &cpf, &block, &apt, &photo, &blocked); err != nil {
 			return err
 		}
 		raw, err := base64.StdEncoding.DecodeString(photo)
@@ -573,13 +579,13 @@ func (a *App) exportFaces(w http.ResponseWriter, r *http.Request, u User) error 
 			return err
 		}
 		_, _ = f.Write(raw)
-		_ = cw.Write([]string{strconv.FormatInt(id, 10), safe(name), safe(cpf), safe(block), safe(apt), file})
+		_ = cw.Write([]string{strconv.FormatInt(id, 10), kind, safe(name), safe(cpf), safe(block), safe(apt), file, safe(blocked)})
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	cw.Flush()
-	f, err := z.Create("moradores.csv")
+	f, err := z.Create("cadastros.csv")
 	if err != nil {
 		return err
 	}

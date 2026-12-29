@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.24.3**
+Versão atual: **1.25.0**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -13,8 +13,10 @@ Versão atual: **1.24.3**
 ## Funcionalidades
 
 - **Entrada:** usuário e senha individuais. Os campos não sugerem o que já foi digitado. A sessão expira
-  após 12 horas sem uso.
-- **Portaria:** totais do dia, últimas leituras das antenas e tags lidas sem cadastro.
+  após 12 horas sem uso. Com a tela da Portaria aberta ela conta como em uso: clique em **Sair**
+  ao deixar o computador.
+- **Portaria:** totais do dia, tags lidas sem cadastro e as 20 últimas leituras das antenas, com a
+  [foto do morador](#portaria) e rolagem automática.
 - **Moradores:** cadastro com foto facial (webcam ou arquivo), consentimento LGPD e bloqueio por local.
 - **Veículos:** placa, modelo, cor e tag, vinculados a um morador.
 - **Histórico de acessos:** leituras das antenas, com filtro por data (até 500 registros).
@@ -117,6 +119,15 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
    haver dois servidores ativos.
 5. Em cada cliente, use **Configurar servidor**, informe o IP novo e confira o código novo.
 
+## Portaria
+
+- A lista **Últimas leituras das antenas** rola sozinha: desce devagar, volta ao topo e pula para o topo
+  quando chega uma leitura nova. Pare o mouse sobre ela para a rolagem parar.
+- A foto é a do cadastro do **morador dono do veículo**, mesmo que outra pessoa esteja dirigindo.
+  Aparece "sem foto" quando a tag não tem cadastro, o morador não tem foto ou o perfil não consulta moradores.
+- Leituras feitas antes da versão 1.25.0 não mostram foto.
+- A foto é um dado pessoal sensível (LGPD): posicione a tela para que visitantes não a vejam.
+
 ## Perfis
 
 Cada usuário vê CPF, telefone e foto apenas dos funcionários que o seu perfil pode cadastrar (e os próprios).
@@ -151,7 +162,7 @@ porteiros.
 | Hikvision (ex.: DS-K1T672MWF) | envio automático (ISAPI, biblioteca de faces 1, porta 1) |
 | Intelbras (linha Bio-T) | envio automático (API CGI) |
 | Control iD | envio automático (Access API, grupo de acesso 1) |
-| Outros | exportação de fotos e planilha CSV, ou novo driver em `facial.go` |
+| Outros | exportação de fotos e planilha CSV (moradores e funcionários), ou novo driver em `facial.go` |
 
 Cadastre cada leitor com nome, IP, usuário e senha do aparelho, use **Testar** e depois
 **Sincronizar moradores**. As passagens registradas pelos leitores faciais ainda **não** são
@@ -189,8 +200,9 @@ Zeros à esquerda e separadores do número da tag são ignorados.
   **Tags sem acesso**. Se o número for cadastrado de novo, ela passa para o novo veículo.
 - Enviar uma foto nova substitui a anterior no leitor; a pessoa não é apagada.
 - **Aparelho sem comunicação:** a alteração fica pendente e é reenviada a cada minuto.
-- **Aparelho desativado no sistema:** é atualizado quando for reativado.
-- **Exclusão:** só é concluída depois que o acesso é bloqueado em todos os aparelhos ativos.
+- **Aparelho desativado no sistema:** recebe só os bloqueios; o restante vai quando for reativado.
+- **Exclusão:** só é concluída depois que o acesso é bloqueado nos aparelhos ativos e nos desativados em
+  que a pessoa ou o veículo foi gravado. Se um aparelho foi retirado de vez, exclua-o em **Equipamentos**.
 - **Leitor novo:** nasce liberado para todos. Faça os bloqueios antes de sincronizar.
 - **Excluir um equipamento** não apaga o que está gravado nele. Desative os cadastros antes.
 
@@ -246,7 +258,7 @@ Configuração, log (`sistema.log`) e cópias de segurança ficam em `C:\Program
 2. **Testar** funciona em cada facial e antena.
 3. Um morador com foto é reconhecido nas faciais liberadas.
 4. Bloqueado na academia, ele não entra lá, mas entra nas demais.
-5. A tag do carro abre o portão e a leitura aparece no histórico.
+5. A tag do carro abre o portão e a leitura aparece no histórico e na Portaria, com a foto do morador.
 6. Depois de desativar o carro e a pessoa, ambos **não** têm mais acesso.
 7. Bloqueie alguém com a facial desligada, religue e confirme que o bloqueio chegou.
 8. No cliente: conexão, login, webcam e "Salvar como" funcionam.

@@ -344,19 +344,59 @@ function datePicker(onChange, initial) {
 }
 
 // ---------- portaria ----------
+// foto do morador vinculado ao veículo lido; guardada só enquanto a Portaria está aberta
+function residentPhoto(id, photos) {
+  const img = h('img', { className: 'thumb', alt: '' });
+  if (!id || !can('moradores')) return h('span', { className: 'thumb none' }, 'sem foto');
+  // vale por 1 minuto: foto trocada ou removida logo deixa de aparecer
+  if (!(Date.now() - photos.get(id)?.at < 60000)) photos.set(id, { at: Date.now(), photo: api('GET', 'residents/' + id + '/photo').then(r => r.photo, () => { photos.delete(id); return ''; }) });
+  const box = h('span', { className: 'thumb none' }, 'sem foto');
+  photos.get(id).photo.then(p => { if (p) { img.src = 'data:image/jpeg;base64,' + p; box.replaceWith(img); } });
+  return box;
+}
+
+// rolagem automática: desce devagar, volta ao topo e pula para o topo quando chega leitura nova.
+// Para enquanto o mouse ou o dedo estiver sobre a lista.
+function autoScroll(box, alive) {
+  let hold = false, wait = 100, position = 0;
+  box.addEventListener('pointerenter', () => hold = true);
+  box.addEventListener('pointerleave', () => { hold = false; position = box.scrollTop; wait = 50; });
+  const tick = setInterval(() => {
+    if (!alive()) return clearInterval(tick);
+    if (hold) return;
+    if (wait > 0) {
+      if (--wait === 0 && position >= box.scrollHeight - box.clientHeight - 1) { position = box.scrollTop = 0; wait = 100; }
+      return;
+    }
+    position += 1;
+    box.scrollTop = position;
+    if (position >= box.scrollHeight - box.clientHeight) wait = 75;
+  }, 40);
+  return () => { position = box.scrollTop = 0; wait = 150; };
+}
+
 async function pagePortaria(el, alive) {
+  const top = h('div', null), feed = h('div', { className: 'feed' }), photos = new Map();
+  el.append(top, h('h2', null, 'Últimas leituras das antenas'), feed);
+  const toTop = autoScroll(feed, alive);
+  let shown = null;
   const load = async () => {
     const [s, ev] = await Promise.all([api('GET', 'summary'), api('GET', 'events')]);
     if (!alive()) return;
-    el.replaceChildren(
+    top.replaceChildren(
       h('div', { className: 'cards' }, [['Moradores ativos', s.residents], ['Veículos ativos', s.vehicles], ['Leituras hoje', s.today], ['Negados hoje', s.denied]]
         .map(([t, v]) => h('div', { className: 'card' }, t, h('b', null, String(v))))),
       s.unknown.length ? h('div', { className: 'warn' }, h('b', null, 'Tags lidas sem cadastro: '),
         s.unknown.map(u => {
           const text = u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')';
           return can('veiculos_editar') ? btn(text, () => vehicleModal(/^[CU]:/.test(u.tag) ? { antenna_code: u.tag } : { tag: u.tag }), 'alt') : h('span', null, ' ' + text + ' ');
-        })) : '',
-      h('h2', null, 'Últimas leituras das antenas'), table(eventCols, eventRows(ev.slice(0, 20))));
+        })) : '');
+    // só redesenha quando chega leitura nova, para não interromper a rolagem
+    const last = ev.slice(0, 20), key = last.map(e => e.id).join();
+    if (key === shown) return;
+    shown = key;
+    feed.replaceChildren(table(['Foto', ...eventCols], eventRows(last).map((r, i) => [residentPhoto(last[i].resident_id, photos), ...r])));
+    toTop();
   };
   await load();
   if (alive()) timer = setInterval(() => load().catch(() => {}), 3000);

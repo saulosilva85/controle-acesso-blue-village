@@ -45,6 +45,8 @@ func newFakeAntenna() *fakeAntenna {
 		}
 		f.log = append(f.log, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".fcgi")+" "+in.Object)
 		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "system_information.fcgi":
+			w.Write([]byte(`{"time":100000}`))
 		case "login.fcgi":
 			w.Write([]byte(`{"session":"s"}`))
 		case "create_objects.fcgi":

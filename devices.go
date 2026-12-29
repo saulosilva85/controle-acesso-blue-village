@@ -184,8 +184,9 @@ func (a *App) registerRead(ctx context.Context, raw, source string) (bool, strin
 	tag := normTag(raw)
 	var plate, model, name, block, apt string
 	var active bool
-	err := a.pool().QueryRow(ctx, `SELECT v.plate,v.model,r.name,r.block,r.apartment,v.active AND r.active
-	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.tag=$1`, tag).Scan(&plate, &model, &name, &block, &apt, &active)
+	var resident *int64
+	err := a.pool().QueryRow(ctx, `SELECT r.id,v.plate,v.model,r.name,r.block,r.apartment,v.active AND r.active
+	  FROM vehicles v JOIN residents r ON r.id=v.resident_id WHERE v.tag=$1`, tag).Scan(&resident, &plate, &model, &name, &block, &apt, &active)
 	found := err == nil
 	if err != nil && err.Error() != "no rows in result set" {
 		return false, "", err
@@ -216,7 +217,7 @@ func (a *App) registerRead(ctx context.Context, raw, source string) (bool, strin
 	if dup {
 		return allowed, desc, nil
 	}
-	_, err = a.pool().Exec(ctx, "INSERT INTO events(source,credential,allowed,description) VALUES($1,$2,$3,$4)", source, tag, allowed, desc)
+	_, err = a.pool().Exec(ctx, "INSERT INTO events(source,credential,allowed,description,resident_id) VALUES($1,$2,$3,$4,$5)", source, tag, allowed, desc, resident)
 	return allowed, desc, err
 }
 

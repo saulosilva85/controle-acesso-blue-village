@@ -497,15 +497,24 @@ func (a *App) pollAntenna(ctx context.Context, d Device) error {
 			return err
 		}
 	}
+	// relógio da antena agora: a diferença para o horário da leitura diz há quanto tempo ela foi feita,
+	// sem depender do fuso configurado no aparelho
+	var clock int64
+	if len(logs) > 0 {
+		var info map[string]any
+		if err := c.api(ctx, "system_information", map[string]any{}, &info); err == nil {
+			clock = num(info["time"])
+		}
+	}
 	for _, l := range logs {
-		if err := a.importRead(ctx, d, l); err != nil {
+		if err := a.importRead(ctx, d, l, clock); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error {
+func (a *App) importRead(ctx context.Context, d Device, l map[string]any, clock int64) error {
 	code := ""
 	if s, _ := l["uhf_tag"].(string); s != "" && s != "0" {
 		code = "U:" + s
@@ -515,8 +524,9 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error 
 	allowed, uid := num(l["event"]) == accessGranted, num(l["user_id"])
 	desc := "Tag não cadastrada no sistema"
 	var plate, model, name, block, apt string
-	err := a.pool().QueryRow(ctx, `SELECT v.plate,v.model,r.name,r.block,r.apartment FROM vehicles v JOIN residents r ON r.id=v.resident_id
-	  WHERE v.id=$1 OR ($2<>'' AND v.antenna_code=$2) ORDER BY (v.id=$1) DESC LIMIT 1`, uid-vehicleIDBase, code).Scan(&plate, &model, &name, &block, &apt)
+	var resident *int64
+	err := a.pool().QueryRow(ctx, `SELECT r.id,v.plate,v.model,r.name,r.block,r.apartment FROM vehicles v JOIN residents r ON r.id=v.resident_id
+	  WHERE v.id=$1 OR ($2<>'' AND v.antenna_code=$2) ORDER BY (v.id=$1) DESC LIMIT 1`, uid-vehicleIDBase, code).Scan(&resident, &plate, &model, &name, &block, &apt)
 	found := err == nil
 	if found {
 		desc = plate + " " + model + " - " + name + " (bloco " + block + ", ap " + apt + ")"
@@ -542,7 +552,8 @@ func (a *App) importRead(ctx context.Context, d Device, l map[string]any) error 
 	}
 	defer tx.Rollback(ctx)
 	if !dup && code != "" {
-		if _, err := tx.Exec(ctx, "INSERT INTO events(source,credential,allowed,description) VALUES($1,$2,$3,$4)", d.Name, code, allowed, desc); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO events(at,source,credential,allowed,description,resident_id) VALUES(now()-make_interval(secs=>$6),$1,$2,$3,$4,$5)",
+			d.Name, code, allowed, desc, resident, readAge(clock, num(l["time"]))); err != nil {
 			return err
 		}
 	}
@@ -588,4 +599,12 @@ func (a *App) runAntennaLogs(ctx context.Context) {
 			}
 		})
 	}
+}
+
+// readAge são os segundos passados desde a leitura; zero se a antena não informar os horários.
+func readAge(clock, read int64) float64 {
+	if age := clock - read; clock > 0 && read > 0 && age > 0 {
+		return float64(age)
+	}
+	return 0
 }
