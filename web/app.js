@@ -58,6 +58,22 @@ function secretField(label, name, props) {
   } }, 'Mostrar');
   return h('div', null, h('label', null, label), input, toggle);
 }
+// caixa "ativo" com o motivo, pedido quando a pessoa desmarca
+function activeFields(label, record) {
+  const box = check(label, 'active', record.id ? record.active : true);
+  const reason = field('Motivo da desativação', 'inactive_reason', record.inactive_reason, { maxLength: 500, placeholder: 'Ex.: Morador vendeu o apartamento' });
+  const toggle = () => {
+    const off = !box.querySelector('input').checked;
+    reason.classList.toggle('hidden', !off);
+    reason.querySelector('input').required = off;
+  };
+  box.querySelector('input').addEventListener('change', toggle);
+  toggle();
+  return [box, reason];
+}
+// situação com o motivo, a data e quem desativou
+const situation = (x, off) => h('div', null, status(x.active, off), !x.active && x.inactive_reason && h('div', { className: 'muted' }, x.inactive_reason),
+  !x.active && x.inactive_at && h('div', { className: 'muted' }, new Date(x.inactive_at).toLocaleDateString('pt-BR') + (x.inactive_by ? ' por ' + x.inactive_by : '')));
 const select = (label, name, value, options) => h('div', null, h('label', null, label),
   h('select', { name }, options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))));
 const check = (label, name, checked) => h('label', null, h('input', { type: 'checkbox', name, checked }), label);
@@ -387,10 +403,10 @@ async function pageResidents(el) {
       r.blocked_names ? h('span', { className: 'no' }, 'Bloqueado: ' + r.blocked_names) : 'Todos',
       !r.has_photo ? h('span', { className: 'muted' }, 'sem foto') : r.sync_error ? h('div', { className: 'no' }, 'erro no leitor', h('div', { className: 'muted' }, r.sync_error)) :
         h('span', { className: 'ok' }, r.synced ? 'sincronizado' : 'foto salva'),
-      status(r.active),
+      situation(r),
       h('div', null, can('moradores_editar') && btn('Editar', () => residentModal(r), 'alt'), can('veiculos_editar') && btn('Veículo', () => vehicleModal({ resident_id: r.id }), 'alt'),
         me.role === 'admin' && btn('Excluir', async () => {
-          if (!await confirmBox('Excluir morador', 'Excluir ' + r.name + ' e os veículos vinculados? Esta ação não pode ser desfeita.', 'Excluir')) return;
+          if (!await confirmBox('Excluir morador', 'Excluir ' + r.name + ' e os veículos vinculados? O cadastro sai do sistema e não pode ser recuperado. A foto e as tags continuam gravadas nos aparelhos, sem acesso.', 'Excluir')) return;
           try { await api('DELETE', 'residents/' + r.id); toast('Morador excluído.'); } finally { render(); }
         }, 'danger'))]));
   });
@@ -445,7 +461,7 @@ async function residentModal(r) {
     h('h2', null, 'Locais liberados (reconhecimento facial)'),
     points.length ? [h('p', { className: 'muted' }, 'Desmarque os locais em que este morador NÃO pode entrar. Ex.: academia para crianças.'), access]
       : h('p', { className: 'muted' }, 'Nenhum leitor facial cadastrado em Equipamentos.'),
-    check('Cadastro ativo (desmarque para bloquear o acesso)', 'active', r.id ? r.active : true),
+    activeFields('Cadastro ativo (desmarque para bloquear o acesso)', r),
   ], async f => {
     const res = await api(r.id ? 'PUT' : 'POST', 'residents' + (r.id ? '/' + r.id : ''), { ...f, photo, blocked: points.filter(p => !f['allow_' + p.id]).map(p => p.id) });
     if (res.warnings.length) toast('Salvo, mas houve falha no leitor facial: ' + res.warnings.join('; '), true);
@@ -460,9 +476,9 @@ async function pageVehicles(el) {
     const l = await api('GET', 'vehicles?q=' + encodeURIComponent(q));
     return table(['Placa', 'Modelo', 'Cor', 'Tag', 'Morador', 'Bloco/Apto', 'Situação', ''], l.map(v => [
       v.plate, v.model, v.color, h('div', null, v.tag, v.sync_error && h('div', { className: 'no' }, 'erro na antena', h('div', { className: 'muted' }, v.sync_error))), v.resident, v.block + ' / ' + v.apartment,
-      status(v.active, 'Bloqueado'),
+      situation(v, 'Bloqueado'),
       h('div', null, can('veiculos_editar') && btn('Editar', () => vehicleModal(v), 'alt'), me.role === 'admin' && btn('Excluir', async () => {
-        if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '?', 'Excluir')) return;
+        if (!await confirmBox('Excluir veículo', 'Excluir o veículo de placa ' + v.plate + '? A tag continua gravada na antena, sem acesso.', 'Excluir')) return;
         try { await api('DELETE', 'vehicles/' + v.id); } finally { render(); }
       }, 'danger'))]));
   });
@@ -484,7 +500,7 @@ async function vehicleModal(v) {
       field('Número da tag', 'tag', v.tag, { required: true, placeholder: 'Número no verso da tag' })),
     select('Leitura feita pela antena (recomendado)', 'antenna_code', v.antenna_code, [['', 'Calcular pelo número da tag'], ...reads]),
     h('p', { className: 'muted' }, 'Se o carro não for reconhecido: aproxime-o da antena, reabra este cadastro e escolha a leitura que aparecer na lista.'),
-    check('Veículo liberado', 'active', v.id ? v.active : true),
+    activeFields('Veículo liberado (desmarque para bloquear o acesso)', v),
   ], async f => {
     const res = await api(v.id ? 'PUT' : 'POST', 'vehicles' + (v.id ? '/' + v.id : ''), { ...f, resident_id: Number(f.resident_id) });
     if (res.warnings.length) toast('Salvo, mas houve falha na antena: ' + res.warnings.join('; '), true);

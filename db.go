@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS sync_status (
 -- colunas novas aceitam NULL para restaurar backups antigos
 ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS antenna_code TEXT;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_log BIGINT;
+ALTER TABLE residents ADD COLUMN IF NOT EXISTS inactive_reason TEXT;
+ALTER TABLE residents ADD COLUMN IF NOT EXISTS inactive_at TIMESTAMPTZ;
+ALTER TABLE residents ADD COLUMN IF NOT EXISTS inactive_by TEXT;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_reason TEXT;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_at TIMESTAMPTZ;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inactive_by TEXT;
 CREATE TABLE IF NOT EXISTS vehicle_sync (
   vehicle_id BIGINT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   device_id BIGINT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,

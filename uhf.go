@@ -153,19 +153,78 @@ func (d *controlID) accessRule(ctx context.Context) (int64, error) {
 	return id, link("access_rule_time_zones", "time_zones", "time_zone_id")
 }
 
-func (d *controlID) removeVehicle(ctx context.Context, vid int64) error {
-	uid := vehicleIDBase + vid
-	for _, object := range []string{"cards", "uhf_tags", "user_access_rules", "users"} {
-		column := "user_id"
-		if object == "users" {
-			column = "id"
+// sameValue compara o valor de uma tag lida da antena com o do cadastro.
+func sameValue(object string, stored, v any) bool {
+	if object == "cards" {
+		return num(stored) == v
+	}
+	return fmt.Sprint(stored) == v
+}
+
+func (d *controlID) destroyByID(ctx context.Context, object string, id int64) error {
+	return d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{"id": id}}}, nil)
+}
+
+// setTag deixa o usuário da antena com a tag do cadastro. Só há remoção quando o número
+// muda: a tag antiga não pode continuar valendo, nem impedir a nova.
+func (d *controlID) setTag(ctx context.Context, uid int64, object string, v any) error {
+	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, u := range used {
+		if !sameValue(object, u["value"], v) {
+			continue
 		}
-		err := d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{column: uid}}}, nil)
-		if err != nil {
+		owner := num(u["user_id"])
+		if owner == uid {
+			found = true
+			continue
+		}
+		// tag de um cadastro do sistema já sem acesso (excluído ou trocado): passa para o novo
+		if owner >= vehicleIDBase && owner < faceIDBase {
+			rules, err := d.load(ctx, "user_access_rules", map[string]any{"where": map[string]any{"user_access_rules": map[string]any{"user_id": owner}}})
+			if err != nil {
+				return err
+			}
+			if len(rules) == 0 {
+				if err := d.destroyByID(ctx, object, num(u["id"])); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		return fmt.Errorf("esta tag já está gravada na antena no usuário %d; apague esse cadastro antigo na antena", owner)
+	}
+	if !found {
+		if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
 			return err
 		}
 	}
+	for _, other := range []string{"cards", "uhf_tags"} {
+		have, err := d.load(ctx, other, map[string]any{"where": map[string]any{other: map[string]any{"user_id": uid}}})
+		if err != nil {
+			return err
+		}
+		for _, h := range have {
+			if other == object && sameValue(object, h["value"], v) {
+				continue
+			}
+			if err := d.destroyByID(ctx, other, num(h["id"])); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func (d *controlID) findUser(ctx context.Context, uid int64) (map[string]any, error) {
+	users, err := d.load(ctx, "users", map[string]any{"where": map[string]any{"users": map[string]any{"id": uid}}})
+	if err != nil || len(users) == 0 {
+		return nil, err
+	}
+	return users[0], nil
 }
 
 func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string) error {
@@ -177,23 +236,31 @@ func (d *controlID) putVehicle(ctx context.Context, vid int64, name, code string
 	if err != nil {
 		return err
 	}
-	if err := d.removeVehicle(ctx, vid); err != nil {
-		return err
-	}
-	// a tag não pode estar em outro cadastro feito direto na antena
-	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
+	uid := vehicleIDBase + vid
+	user, err := d.findUser(ctx, uid)
 	if err != nil {
 		return err
 	}
-	if len(used) > 0 {
-		return fmt.Errorf("esta tag já está gravada na antena no usuário %d; apague esse cadastro antigo na antena", num(used[0]["user_id"]))
+	if user == nil {
+		err = d.create(ctx, "users", map[string]any{"id": uid, "name": name, "registration": "BV" + strconv.FormatInt(vid, 10), "password": ""})
+	} else if user["name"] != name {
+		err = d.api(ctx, "modify_objects", map[string]any{"object": "users", "values": map[string]any{"name": name},
+			"where": map[string]any{"users": map[string]any{"id": uid}}}, nil)
 	}
-	uid := vehicleIDBase + vid
-	if err := d.create(ctx, "users", map[string]any{"id": uid, "name": name, "registration": "BV" + strconv.FormatInt(vid, 10), "password": ""}); err != nil {
+	if err != nil {
 		return err
 	}
-	if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
+	if err := d.setTag(ctx, uid, object, v); err != nil {
 		return err
+	}
+	links, err := d.load(ctx, "user_access_rules", map[string]any{"where": map[string]any{"user_access_rules": map[string]any{"user_id": uid}}})
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if num(l["access_rule_id"]) == rule {
+			return nil
+		}
 	}
 	return d.create(ctx, "user_access_rules", map[string]any{"user_id": uid, "access_rule_id": rule})
 }
@@ -204,37 +271,15 @@ func (d *controlID) blockVehicle(ctx context.Context, vid int64, code string) er
 	if err := d.revoke(ctx, uid); err != nil {
 		return err
 	}
-	users, err := d.load(ctx, "users", map[string]any{"where": map[string]any{"users": map[string]any{"id": uid}}})
-	if err != nil || len(users) == 0 {
+	user, err := d.findUser(ctx, uid)
+	if err != nil || user == nil {
 		return err // nunca foi gravado: não há o que manter
 	}
-	// se o número da tag mudou no cadastro, a antena passa a guardar o novo
 	object, v, err := antennaValue(code)
 	if err != nil {
-		return nil // sem código novo: mantém o que está na antena
+		return nil // sem código: mantém o que está na antena
 	}
-	have, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"user_id": uid}}})
-	if err != nil {
-		return err
-	}
-	for _, h := range have {
-		if fmt.Sprint(h["value"]) == fmt.Sprint(v) || (object == "cards" && num(h["value"]) == v) {
-			return nil
-		}
-	}
-	used, err := d.load(ctx, object, map[string]any{"where": map[string]any{object: map[string]any{"value": v}}})
-	if err != nil || len(used) > 0 {
-		return err
-	}
-	if err := d.create(ctx, object, map[string]any{"value": v, "user_id": uid}); err != nil {
-		return err
-	}
-	for _, h := range have {
-		if err := d.api(ctx, "destroy_objects", map[string]any{"object": object, "where": map[string]any{object: map[string]any{"id": num(h["id"])}}}, nil); err != nil {
-			return err
-		}
-	}
-	return nil
+	return d.setTag(ctx, uid, object, v)
 }
 
 // ---- sincronização de veículos ----
@@ -270,8 +315,7 @@ func openAntenna(ctx context.Context, d Device) (*controlID, error) {
 }
 
 // syncVehicle grava o veículo liberado na antena; desativado perde o acesso, mas a tag fica.
-// Com remove=true, apaga o cadastro da antena (usado antes de excluir).
-func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool) error {
+func (a *App) syncVehicle(ctx context.Context, d Device, vid int64) error {
 	ctx = context.WithoutCancel(ctx)
 	lock := a.deviceLock(d.ID)
 	lock.Lock()
@@ -287,12 +331,9 @@ func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool)
 	}
 	c, err := openAntenna(ctx, d)
 	if err == nil {
-		switch {
-		case remove:
-			err = c.removeVehicle(ctx, vid)
-		case allowed:
+		if allowed {
 			err = c.putVehicle(ctx, vid, plate+" "+name, code)
-		default:
+		} else {
 			err = c.blockVehicle(ctx, vid, code)
 		}
 	}
@@ -308,14 +349,14 @@ func (a *App) syncVehicle(ctx context.Context, d Device, vid int64, remove bool)
 }
 
 // syncVehicles atualiza os veículos informados em todas as antenas.
-func (a *App) syncVehicles(ctx context.Context, remove bool, ids ...int64) []string {
+func (a *App) syncVehicles(ctx context.Context, ids ...int64) []string {
 	devs, err := a.uhfDevices(context.WithoutCancel(ctx))
 	if err != nil {
 		return []string{err.Error()}
 	}
 	return inParallel(devs, func(d Device) (warnings []string) {
 		for _, id := range ids {
-			if err := a.syncVehicle(ctx, d, id, remove); err != nil {
+			if err := a.syncVehicle(ctx, d, id); err != nil {
 				warnings = append(warnings, d.Name+": "+err.Error())
 			}
 		}
@@ -323,8 +364,9 @@ func (a *App) syncVehicles(ctx context.Context, remove bool, ids ...int64) []str
 	})
 }
 
-// removeVehicles apaga das antenas (inclusive desativadas) antes da exclusão do cadastro.
-func (a *App) removeVehicles(ctx context.Context, ids ...int64) []string {
+// blockVehicles bloqueia nas antenas (inclusive desativadas) antes da exclusão do cadastro,
+// que já os marcou como inativos.
+func (a *App) blockVehicles(ctx context.Context, ids ...int64) []string {
 	ctx = context.WithoutCancel(ctx)
 	var failed []string
 	for _, id := range ids {
@@ -342,7 +384,7 @@ func (a *App) removeVehicles(ctx context.Context, ids ...int64) []string {
 		}
 		rows.Close()
 		for _, d := range devs {
-			if err := a.syncVehicle(ctx, d, id, true); err != nil {
+			if err := a.syncVehicle(ctx, d, id); err != nil {
 				failed = append(failed, d.Name+" ("+err.Error()+")")
 			}
 		}
@@ -379,7 +421,7 @@ func (a *App) retryVehicles(ctx context.Context) {
 			continue
 		}
 		for _, id := range ids {
-			if err := a.syncVehicle(ctx, d, id, false); err != nil {
+			if err := a.syncVehicle(ctx, d, id); err != nil {
 				log.Println("reenvio para", d.Name, err)
 			}
 		}

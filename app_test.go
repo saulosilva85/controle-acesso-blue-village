@@ -297,17 +297,30 @@ func TestSistema(t *testing.T) {
 		t.Fatal("tag desconhecida deveria aparecer na portaria")
 	}
 	// veículo desativado perde o acesso, mas a tag continua gravada na antena
-	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123456", "active": false}, 200)
+	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123456", "active": false, "inactive_reason": "teste"}, 200)
 	if ant.count("cards") != vehicles || ant.count("users") != vehicles+1 || ant.count("user_access_rules") != vehicles-1 {
 		t.Fatalf("o bloqueio deveria tirar só o acesso: %v", ant.objects)
 	}
-	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123457", "active": false}, 200)
+	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123457", "active": false, "inactive_reason": "teste"}, 200)
 	if ant.count("cards") != vehicles || ant.count("user_access_rules") != vehicles-1 {
 		t.Fatalf("troca da tag de veículo desativado: %v", ant.objects)
 	}
+	// desativar exige o motivo
+	req("PUT", "/api/vehicles/1", map[string]any{"resident_id": 1, "plate": "ABC1D23", "model": "Onix", "tag": "123457", "active": false}, 400)
+	if !strings.Contains(string(req("GET", "/api/vehicles", nil, 200)), `"inactive_reason":"teste"`) {
+		t.Fatal("o motivo deveria aparecer na lista")
+	}
 	req("DELETE", "/api/residents/1", nil, 200)
-	if ant.count("cards") != 0 || ant.count("users") != 1 {
-		t.Fatalf("exclusão do morador deveria limpar a antena: %v", ant.objects["users"])
+	if ant.count("cards") != vehicles || ant.count("users") != vehicles+1 || ant.count("user_access_rules") != 0 {
+		t.Fatalf("exclusão não apaga da antena, só tira o acesso: %v", ant.objects)
+	}
+	// a tag de um veículo excluído pode ser cadastrada de novo
+	out = req("POST", "/api/residents", map[string]any{"name": "Novo Dono", "apartment": "2", "active": true}, 200)
+	var newOwner struct{ ID int64 }
+	json.Unmarshal(out, &newOwner)
+	out = req("POST", "/api/vehicles", map[string]any{"resident_id": newOwner.ID, "plate": "NEW1A23", "model": "Uno", "tag": "123457", "active": true}, 200)
+	if !strings.Contains(string(out), `"warnings":[]`) || ant.count("cards") != vehicles || ant.count("user_access_rules") != 1 {
+		t.Fatalf("reaproveitar a tag: %s %v", out, ant.objects)
 	}
 
 	// exclusão com leitor desligado fica pendente e é concluída pelo reenvio
@@ -334,8 +347,8 @@ func TestSistema(t *testing.T) {
 		t.Fatalf("o reenvio deveria bloquear: %v", gymCalls)
 	}
 	req("DELETE", fmt.Sprintf("/api/residents/%d", created.ID), nil, 200)
-	if !gymSaw("AccessUser.cgi?removeMulti") {
-		t.Fatal("a exclusão deveria apagar do leitor")
+	if gymSaw("removeMulti") {
+		t.Fatal("a exclusão não pode apagar do leitor")
 	}
 
 	// restaurar um backup remove dos aparelhos quem não existia nele
@@ -346,8 +359,8 @@ func TestSistema(t *testing.T) {
 	gymCalls = nil
 	gymMu.Unlock()
 	req("POST", "/api/backup/restore", old, 200)
-	if !gymSaw("AccessUser.cgi?removeMulti") {
-		t.Fatal("restauração deveria remover o morador novo do leitor")
+	if !gymSaw("AccessUser.cgi?updateMulti") {
+		t.Fatal("restauração deveria bloquear o morador novo no leitor")
 	}
 	req("POST", "/api/login", map[string]string{"username": "admin", "password": "blue@blue"}, 200)
 

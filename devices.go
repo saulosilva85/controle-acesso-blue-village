@@ -144,7 +144,7 @@ func (a *App) syncDevice(w http.ResponseWriter, r *http.Request, u User) error {
 	if d.Type == uhfType {
 		ok, failed := 0, 0
 		for _, id := range a.vehicleIDs(r.Context(), "SELECT id FROM vehicles ORDER BY id") {
-			if a.syncVehicle(r.Context(), d, id, false) != nil {
+			if a.syncVehicle(r.Context(), d, id) != nil {
 				failed++
 			} else {
 				ok++

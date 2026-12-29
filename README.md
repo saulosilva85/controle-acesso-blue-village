@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.22.0**
+Versão atual: **1.23.0**
 
 > **Situação (28/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -172,13 +172,17 @@ Zeros à esquerda e separadores do número da tag são ignorados.
 
 - **Bloquear em um local:** no cadastro do morador, desmarque o leitor (ex.: Academia).
 - **Bloquear tudo:** desmarque "Cadastro ativo". Vale para as faciais e para os veículos dele.
-- **Desativar ou bloquear não apaga:** a foto continua no leitor e a tag continua na antena, só sem acesso.
+- **Motivo:** ao desativar um morador ou veículo é obrigatório informar o motivo. A lista mostra o motivo, a
+  data e quem desativou.
+- **O sistema não apaga pessoas nem tags dos aparelhos**, nem ao excluir o cadastro: tira só o acesso.
   Na Hikvision e na Intelbras a validade do cadastro passa para uma data passada (confira a data e a hora do
   aparelho); na Control iD o cadastro sai dos grupos e regras de acesso.
-- **Apagam do aparelho:** excluir o cadastro, ou remover a foto do morador.
+- Para eliminar de fato a foto ou a tag (por exemplo, a pedido do titular, pela LGPD), apague no próprio
+  aparelho. O número do cadastro na facial começa em 900000000 e na antena em 800000000.
+- Trocar o número da tag de um veículo substitui a tag antiga na antena.
 - **Aparelho sem comunicação:** a alteração fica pendente e é reenviada a cada minuto.
 - **Aparelho desativado no sistema:** é atualizado quando for reativado.
-- **Exclusão:** só é concluída depois que o acesso é retirado dos aparelhos.
+- **Exclusão:** só é concluída depois que o acesso é bloqueado nos aparelhos.
 - **Leitor novo:** nasce liberado para todos. Faça os bloqueios antes de sincronizar.
 - **Excluir um equipamento** não apaga o que está gravado nele. Desative os cadastros antes.
 

@@ -112,12 +112,13 @@ type enrolled struct {
 	device  Device
 	id      int64
 	vehicle bool
+	name    string
 }
 
 // enrolledNow lista o que está gravado nos aparelhos antes da restauração.
 func (a *App) enrolledNow(ctx context.Context) (out []enrolled, err error) {
-	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.resident_id,FALSE FROM sync_status s JOIN devices d ON d.id=s.device_id
-	  UNION ALL SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.vehicle_id,TRUE FROM vehicle_sync s JOIN devices d ON d.id=s.device_id`)
+	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.resident_id,FALSE,r.name FROM sync_status s JOIN devices d ON d.id=s.device_id JOIN residents r ON r.id=s.resident_id
+	  UNION ALL SELECT d.id,d.name,d.type,d.host,d.username,d.password,s.vehicle_id,TRUE,'' FROM vehicle_sync s JOIN devices d ON d.id=s.device_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +126,7 @@ func (a *App) enrolledNow(ctx context.Context) (out []enrolled, err error) {
 	for rows.Next() {
 		var e enrolled
 		d := &e.device
-		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &e.id, &e.vehicle); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Type, &d.Host, &d.Username, &d.Password, &e.id, &e.vehicle, &e.name); err != nil {
 			return nil, err
 		}
 		d.openPassword()
@@ -134,7 +135,7 @@ func (a *App) enrolledNow(ctx context.Context) (out []enrolled, err error) {
 	return out, rows.Err()
 }
 
-// reconcile remove dos aparelhos quem não existe no backup e marca todo o resto para reenvio.
+// reconcile bloqueia nos aparelhos quem não existe no backup e marca todo o resto para reenvio.
 func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error) {
 	warnings := []string{}
 	unreachable := map[int64]bool{}
@@ -155,12 +156,12 @@ func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error
 			if e.vehicle {
 				var c *controlID
 				if c, err = openAntenna(ctx, e.device); err == nil {
-					err = c.removeVehicle(ctx, e.id)
+					err = c.blockVehicle(ctx, e.id, "")
 				}
 			} else {
 				var drv FaceDriver
 				if drv, err = driverFor(e.device); err == nil {
-					err = drv.Remove(ctx, faceIDBase+e.id)
+					err = drv.Block(ctx, faceIDBase+e.id, e.name)
 				}
 			}
 			unreachable[e.device.ID] = err != nil
@@ -170,7 +171,7 @@ func (a *App) reconcile(ctx context.Context, before []enrolled) ([]string, error
 			if e.vehicle {
 				kind, number = "veículo", vehicleIDBase+e.id
 			}
-			warnings = append(warnings, e.device.Name+": apague no aparelho o "+kind+" número "+strconv.FormatInt(number, 10))
+			warnings = append(warnings, e.device.Name+": bloqueie no aparelho o "+kind+" número "+strconv.FormatInt(number, 10))
 		}
 	}
 	tx, err := a.pool().Begin(ctx)

@@ -50,11 +50,10 @@ func (d *Device) openPassword() {
 type FaceDriver interface {
 	Test(ctx context.Context) error
 	// Upsert cria/atualiza a pessoa e sua foto (JPEG) no leitor.
+	// O sistema nunca apaga pessoas dos leitores: quem perde o acesso é bloqueado.
 	Upsert(ctx context.Context, id int64, name string, photo []byte) error
 	// Block impede o acesso sem apagar a pessoa nem a foto; não falha se ela não existir.
 	Block(ctx context.Context, id int64, name string) error
-	// Remove apaga a pessoa; não deve falhar se ela já não existir.
-	Remove(ctx context.Context, id int64) error
 }
 
 var faceTypes = map[string]bool{"intelbras": true, "controlid": true, "hikvision": true}
@@ -159,11 +158,10 @@ func (d intelbras) Test(ctx context.Context) error {
 	return err
 }
 
-func (d intelbras) Remove(ctx context.Context, id int64) error {
-	uid := strconv.FormatInt(id, 10)
+// clear apaga o cadastro antigo só para regravá-lo em seguida com a foto atual.
+func (d intelbras) clear(ctx context.Context, uid string) {
 	_, _ = d.c.call(ctx, "GET", "/cgi-bin/AccessFace.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
-	_, err := d.c.call(ctx, "GET", "/cgi-bin/AccessUser.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
-	return err
+	_, _ = d.c.call(ctx, "GET", "/cgi-bin/AccessUser.cgi?action=removeMulti&UserIDList%5B0%5D="+uid, "", nil)
 }
 
 // Block encerra a validade do cadastro no passado.
@@ -184,8 +182,8 @@ func (d intelbras) Upsert(ctx context.Context, id int64, name string, photo []by
 	if err := d.Test(ctx); err != nil {
 		return err
 	}
-	_ = d.Remove(ctx, id) // pode não existir ainda
 	uid := strconv.FormatInt(id, 10)
+	d.clear(ctx, uid) // pode não existir ainda
 	user := map[string]any{"UserID": uid, "UserName": name, "UserType": 0, "Authority": 2, "Doors": []int{0}, "TimeSections": []int{255},
 		"ValidFrom": "2020-01-01 00:00:00", "ValidTo": "2037-12-31 23:59:59"}
 	if _, err := d.c.json(ctx, "POST", "/cgi-bin/AccessUser.cgi?action=insertMulti", map[string]any{"UserList": []any{user}}); err != nil {
@@ -216,19 +214,6 @@ func (d *controlID) Test(ctx context.Context) error {
 	return nil
 }
 
-func (d *controlID) destroy(ctx context.Context, id int64) error {
-	_, err := d.json(ctx, "POST", "/destroy_objects.fcgi?session="+d.session,
-		map[string]any{"object": "users", "where": map[string]any{"users": map[string]any{"id": id}}})
-	return err
-}
-
-func (d *controlID) Remove(ctx context.Context, id int64) error {
-	if err := d.Test(ctx); err != nil {
-		return err
-	}
-	return d.destroy(ctx, id)
-}
-
 // Block tira a pessoa dos grupos e regras de acesso; o cadastro e a foto ficam.
 func (d *controlID) Block(ctx context.Context, id int64, _ string) error {
 	if err := d.Test(ctx); err != nil {
@@ -248,7 +233,12 @@ func (d *controlID) revoke(ctx context.Context, uid int64) error {
 }
 
 func (d *controlID) Upsert(ctx context.Context, id int64, name string, photo []byte) error {
-	if err := d.Remove(ctx, id); err != nil {
+	if err := d.Test(ctx); err != nil {
+		return err
+	}
+	// apaga o cadastro antigo só para regravá-lo em seguida com a foto atual
+	if _, err := d.json(ctx, "POST", "/destroy_objects.fcgi?session="+d.session,
+		map[string]any{"object": "users", "where": map[string]any{"users": map[string]any{"id": id}}}); err != nil {
 		return err
 	}
 	create := func(object string, v map[string]any) error {
@@ -280,12 +270,6 @@ type hikvision struct{ c *client }
 
 func (d hikvision) Test(ctx context.Context) error {
 	_, err := d.c.call(ctx, "GET", "/ISAPI/System/deviceInfo", "", nil)
-	return err
-}
-
-func (d hikvision) Remove(ctx context.Context, id int64) error {
-	_, err := d.c.json(ctx, "PUT", "/ISAPI/AccessControl/UserInfo/Delete?format=json",
-		map[string]any{"UserInfoDelCond": map[string]any{"EmployeeNoList": []any{map[string]string{"employeeNo": strconv.FormatInt(id, 10)}}}})
 	return err
 }
 
@@ -348,8 +332,8 @@ func (a *App) faceDevices(ctx context.Context) ([]Device, error) {
 	return out, rows.Err()
 }
 
-// syncOne atualiza um morador em um leitor e registra o resultado. Desativado ou
-// bloqueado perde o acesso mas continua gravado; só sai quem ficou sem foto ou foi excluído.
+// syncOne atualiza um morador em um leitor e registra o resultado. Desativado, bloqueado
+// ou sem foto perde o acesso, mas nada é apagado do leitor.
 func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	ctx = context.WithoutCancel(ctx) // fechar o navegador não interrompe um bloqueio
 	lock := a.deviceLock(d.ID)
@@ -372,21 +356,13 @@ func (a *App) syncOne(ctx context.Context, d Device, id int64) error {
 	}
 	msg := "sincronizado"
 	switch {
-	case photo == "": // sem foto (ex.: consentimento retirado): apaga do leitor
-		if !had {
-			return nil
-		}
-		if err = drv.Remove(ctx, faceIDBase+id); err == nil {
-			_, err = a.pool().Exec(ctx, "DELETE FROM sync_status WHERE resident_id=$1 AND device_id=$2", id, d.ID)
-			return err
-		}
-	case allowed:
+	case allowed && photo != "":
 		var raw []byte
 		if raw, err = base64.StdEncoding.DecodeString(photo); err == nil {
 			err = drv.Upsert(ctx, faceIDBase+id, name, raw)
 		}
 	default:
-		if !had && !blocked {
+		if !had && (!blocked || photo == "") {
 			return nil
 		}
 		msg = "bloqueado"
@@ -434,8 +410,13 @@ func (a *App) syncResident(ctx context.Context, id int64) []string {
 	})
 }
 
-func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
+// blockOnDevices bloqueia o morador em todos os leitores onde foi gravado (antes da exclusão).
+func (a *App) blockOnDevices(ctx context.Context, id int64) []string {
 	ctx = context.WithoutCancel(ctx)
+	var name string
+	if err := a.pool().QueryRow(ctx, "SELECT name FROM residents WHERE id=$1", id).Scan(&name); err != nil {
+		return []string{err.Error()}
+	}
 	// inclui leitores desativados: a pessoa pode continuar gravada neles
 	rows, err := a.pool().Query(ctx, `SELECT d.id,d.name,d.type,d.host,d.username,d.password FROM sync_status s JOIN devices d ON d.id=s.device_id WHERE s.resident_id=$1`, id)
 	if err != nil {
@@ -456,7 +437,7 @@ func (a *App) removeFromDevices(ctx context.Context, id int64) []string {
 		lock.Lock()
 		drv, err := driverFor(d)
 		if err == nil {
-			err = drv.Remove(ctx, faceIDBase+id)
+			err = drv.Block(ctx, faceIDBase+id, name)
 		}
 		lock.Unlock()
 		if err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 type fakeAntenna struct {
 	mu      sync.Mutex
 	objects map[string][]map[string]any
+	next    int
 	*httptest.Server
 }
 
@@ -22,7 +24,7 @@ func newFakeAntenna() *fakeAntenna {
 		defer f.mu.Unlock()
 		var in struct {
 			Object string
-			Values []map[string]any
+			Values json.RawMessage
 			Where  map[string]map[string]any
 			Order  []string
 		}
@@ -33,7 +35,7 @@ func newFakeAntenna() *fakeAntenna {
 					if num(o[k]) <= num(op[">"]) {
 						return false
 					}
-				} else if num(o[k]) != num(v) || o[k] == nil {
+				} else if fmt.Sprint(o[k]) != fmt.Sprint(v) || o[k] == nil {
 					return false
 				}
 			}
@@ -43,13 +45,27 @@ func newFakeAntenna() *fakeAntenna {
 		case "login.fcgi":
 			w.Write([]byte(`{"session":"s"}`))
 		case "create_objects.fcgi":
-			for _, v := range in.Values {
+			var values []map[string]any
+			json.Unmarshal(in.Values, &values)
+			for _, v := range values {
 				if v["id"] == nil {
-					v["id"] = float64(len(f.objects[in.Object]) + 1)
+					f.next++
+					v["id"] = float64(1000 + f.next)
 				}
 				f.objects[in.Object] = append(f.objects[in.Object], v)
 			}
 			w.Write([]byte(`{}`))
+		case "modify_objects.fcgi":
+			id := in.Where[in.Object]["id"]
+			for _, o := range f.objects[in.Object] {
+				if o["id"] == id {
+					var values map[string]any
+					json.Unmarshal(in.Values, &values)
+					for k, v := range values {
+						o[k] = v
+					}
+				}
+			}
 		case "destroy_objects.fcgi":
 			kept := []map[string]any{}
 			for _, o := range f.objects[in.Object] {
