@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -329,6 +330,7 @@ func TestSistema(t *testing.T) {
 	}
 	// outro carro da mesma unidade dentro mantém a vaga ocupada; aqui ele já saiu
 	app.pool().Exec(ctx, "UPDATE vehicles SET inside=FALSE WHERE id<>1")
+	app.pool().Exec(ctx, "UPDATE residents SET block='Itacaré' WHERE id=1")
 	start := spots()
 	if start.Spots != 192 || start.Occupied < 1 || start.Free != 192-start.Occupied || start.Ready {
 		t.Fatalf("vagas no início: %+v", start)
@@ -754,5 +756,21 @@ func TestRede(t *testing.T) {
 	}
 	if get("/", "192.168.0.20:5000") != 307 || get("/", "127.0.0.1:5000") != 200 || get("/certificado", "192.168.0.20:5000") != 200 {
 		t.Fatal("redirecionamento para HTTPS incorreto")
+	}
+}
+
+func TestUnidades(t *testing.T) {
+	for _, c := range []struct {
+		block, apartment string
+		want             string
+	}{{"Itacaré", "01", "Itacaré 1"}, {"bloco itacare", "001", "Itacaré 1"}, {"JURERÊ", "708", "Jurerê 708"}, {"Gunga", "101", "Gunga 101"},
+		{"Gunga", "709", ""}, {"Gunga", "801", ""}, {"Gunga", "09", ""}, {"A", "101", ""}, {"Gunga", "1A", ""}} {
+		got := ""
+		if name, n, ok := unitOf(c.block, c.apartment); ok {
+			got = name + " " + strconv.Itoa(n)
+		}
+		if got != c.want {
+			t.Errorf("%s %s: %q", c.block, c.apartment, got)
+		}
 	}
 }

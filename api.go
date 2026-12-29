@@ -613,14 +613,14 @@ func (a *App) listEvents(w http.ResponseWriter, r *http.Request, u User) error {
 	  WHERE $1='' OR (at >= $1::date AND at < $1::date + 1) ORDER BY at DESC,id DESC LIMIT $2`, day, limit, u.can(permResidents))
 }
 
-func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
+func (a *App) summary(w http.ResponseWriter, r *http.Request, u User) error {
 	var res, veh, today, denied int
 	err := a.pool().QueryRow(r.Context(), `SELECT (SELECT count(*) FROM residents WHERE active),(SELECT count(*) FROM vehicles WHERE active),
 	  (SELECT count(*) FROM events WHERE at>=current_date),(SELECT count(*) FROM events WHERE at>=current_date AND NOT allowed)`).Scan(&res, &veh, &today, &denied)
 	if err != nil {
 		return err
 	}
-	occupied, free, err := a.parking(r.Context())
+	spots, err := a.parking(r.Context())
 	if err != nil {
 		return err
 	}
@@ -632,8 +632,13 @@ func (a *App) summary(w http.ResponseWriter, r *http.Request, _ User) error {
 	a.smu.Lock()
 	unknown := append([]UnknownRead{}, a.unknown...)
 	a.smu.Unlock()
-	writeJSON(w, 200, map[string]any{"residents": res, "vehicles": veh, "today": today, "denied": denied, "unknown": unknown,
-		"spots": totalSpots, "occupied": occupied, "free": free, "parking_ready": directions == 2})
+	out := map[string]any{"residents": res, "vehicles": veh, "today": today, "denied": denied, "unknown": unknown,
+		"spots": totalSpots, "occupied": spots.Occupied, "free": totalSpots - spots.Occupied, "parking_ready": directions == 2}
+	// quais apartamentos estão com o carro dentro só vai para quem consulta moradores
+	if u.can(permResidents) {
+		out["map"], out["unrecognized"] = spots.Units, spots.Unrecognized
+	}
+	writeJSON(w, 200, out)
 	return nil
 }
 

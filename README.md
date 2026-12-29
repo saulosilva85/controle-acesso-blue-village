@@ -3,7 +3,7 @@
 Cadastro e controle de acesso de moradores e veículos. O sistema roda como serviço do Windows,
 abre em janela própria no servidor e nos computadores clientes (ou pelo navegador) e guarda os dados em um banco PostgreSQL.
 
-Versão atual: **1.27.1**
+Versão atual: **1.28.0**
 
 > **Situação (29/12/2026):** no Windows, foram testados e funcionaram a instalação como Servidor e como
 > Computador Cliente, a comunicação pela rede local, o backup agendado e o menu Logs. Ainda falta validar as faciais e antenas do
@@ -121,6 +121,11 @@ e acesse `https://IP-DO-SERVIDOR:8443`.
 
 ## Portaria
 
+- **Mapa de vagas:** o botão **Mapa de vagas** mostra os blocos **Itacaré, Jurerê e Gunga**, com os
+  apartamentos 01 a 08 (térreo) e 101 a 708. Carro **verde**: vaga disponível; **vermelho**: ocupada. É uma
+  organização por bloco e andar, não a posição física na garagem. Só aparece para perfis que consultam
+  moradores. Mostra quem está fora de casa: não deixe a tela à vista de visitantes.
+  - Cadastros com bloco ou apartamento fora desse padrão ficam fora do mapa e dos quadros, com aviso.
 - **Vagas:** o condomínio tem **192 vagas**, uma por unidade. A vaga fica ocupada enquanto algum veículo da
   unidade está dentro. A leitura liberada na antena de **saída** libera a vaga e, na de **entrada**, ocupa.
   - Em **Equipamentos**, informe em cada antena se ela é de entrada ou de saída.

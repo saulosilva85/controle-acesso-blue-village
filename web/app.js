@@ -344,6 +344,34 @@ function datePicker(onChange, initial) {
 }
 
 // ---------- portaria ----------
+const BLOCKS = ['Itacaré', 'Jurerê', 'Gunga'];
+let portariaView = 'readings';
+
+function svg(tag, props, ...kids) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props)) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+}
+// carro visto de lado; a cor vem da classe da vaga
+const carIcon = () => svg('svg', { viewBox: '0 0 48 28', 'aria-hidden': 'true' },
+  svg('path', { d: 'M4 20v-6l5-2 6-8h15l8 8 7 2v6h-4a5 5 0 0 0-10 0H19a5 5 0 0 0-10 0z' }),
+  svg('circle', { cx: 14, cy: 21, r: 4 }), svg('circle', { cx: 36, cy: 21, r: 4 }));
+
+// mapa das vagas: uma por apartamento, térreo (01 a 08) e andares (101 a 708)
+function parkingMap(occupied) {
+  return h('div', { className: 'blocks' }, BLOCKS.map(name => {
+    const taken = new Set(occupied[name] || []);
+    const spots = Array.from({ length: 64 }, (_, i) => Math.floor(i / 8) * 100 + i % 8 + 1).map(n => {
+      const busy = taken.has(n), label = String(n).padStart(2, '0');
+      return h('div', { className: 'spot ' + (busy ? 'busy' : 'free'), title: name + ' ' + label + ': vaga ' + (busy ? 'ocupada' : 'disponível') }, carIcon(), label);
+    });
+    return h('div', { className: 'card' }, h('h2', null, 'Bloco ' + name),
+      h('p', null, h('span', { className: 'ok' }, (64 - taken.size) + (taken.size === 63 ? ' disponível' : ' disponíveis')), ' · ', h('span', { className: 'no' }, taken.size + (taken.size === 1 ? ' ocupada' : ' ocupadas'))),
+      h('div', { className: 'spots' }, spots));
+  }));
+}
+
 // foto do morador vinculado ao veículo lido; guardada só enquanto a Portaria está aberta
 function residentPhoto(id, photos) {
   const img = h('img', { className: 'thumb', alt: '' });
@@ -377,9 +405,18 @@ function autoScroll(box, alive) {
 
 async function pagePortaria(el, alive) {
   const top = h('div', null), feed = h('div', { className: 'feed' }), photos = new Map();
-  el.append(top, h('h2', null, 'Últimas leituras das antenas'), feed);
+  const readings = h('div', null, h('h2', null, 'Últimas leituras das antenas'), feed), map = h('div', null), tabs = h('div', { className: 'bar' });
+  el.append(top, tabs, readings, map);
   const toTop = autoScroll(feed, alive);
-  let shown = null;
+  let shown = null, drawn = null;
+  const show = view => {
+    portariaView = can('moradores') ? view : 'readings';
+    readings.classList.toggle('hidden', portariaView !== 'readings');
+    map.classList.toggle('hidden', portariaView !== 'map');
+    if (can('moradores')) tabs.replaceChildren(...[['readings', 'Últimas leituras'], ['map', 'Mapa de vagas']]
+      .map(([k, t]) => btn(t, () => show(k), k === portariaView ? '' : 'alt')));
+  };
+  show(portariaView);
   const load = async () => {
     const [s, ev] = await Promise.all([api('GET', 'summary'), api('GET', 'events')]);
     if (!alive()) return;
@@ -393,6 +430,11 @@ async function pagePortaria(el, alive) {
           const text = u.tag.replace(/^[CU]:/, '') + ' (' + u.source + ')';
           return can('veiculos_editar') ? btn(text, () => vehicleModal(/^[CU]:/.test(u.tag) ? { antenna_code: u.tag } : { tag: u.tag }), 'alt') : h('span', null, ' ' + text + ' ');
         })) : '');
+    if (s.map && JSON.stringify(s.map) !== drawn) {
+      drawn = JSON.stringify(s.map);
+      map.replaceChildren(s.unrecognized.length ? h('div', { className: 'warn' }, 'Fora do mapa (corrija o bloco ou o apartamento no cadastro do morador): ' + s.unrecognized.slice(0, 15).join(', ')) : '',
+        parkingMap(s.map));
+    }
     // só redesenha quando chega leitura nova, para não interromper a rolagem
     const last = ev.slice(0, 20), key = last.map(e => e.id).join();
     if (key === shown) return;
@@ -510,8 +552,8 @@ async function residentModal(r) {
   modal(r.id ? 'Editar morador' : 'Novo morador', [
     h('div', { className: 'grid' },
       field('Nome completo', 'name', r.name, { required: true }), field('CPF', 'cpf', r.cpf), field('RG', 'rg', r.rg),
-      field('Telefone', 'phone', r.phone), field('E-mail', 'email', r.email, { type: 'email' }), field('Bloco/Quadra', 'block', r.block),
-      field('Apartamento/Casa', 'apartment', r.apartment, { required: true }),
+      field('Telefone', 'phone', r.phone), field('E-mail', 'email', r.email, { type: 'email' }), select('Bloco', 'block', r.block || '', [['', 'Selecione...'], ...[...BLOCKS, ...(r.block && !BLOCKS.includes(r.block) ? [r.block] : [])].map(b => [b, b])]),
+      field('Apartamento', 'apartment', r.apartment, { required: true, placeholder: '01 a 08 ou 101 a 708' }),
       select('Vínculo', 'kind', r.kind, [['proprietario', 'Proprietário'], ['inquilino', 'Inquilino'], ['dependente', 'Dependente']])),
     field('Observações', 'notes', r.notes),
     facial.nodes,
